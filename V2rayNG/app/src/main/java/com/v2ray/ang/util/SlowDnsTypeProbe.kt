@@ -29,7 +29,7 @@ object SlowDnsTypeProbe {
 
     private val CODES = linkedMapOf(
         "txt" to 16, "null" to 10, "cname" to 5, "mx" to 15, "ns" to 2,
-        "srv" to 33, "a" to 1, "aaaa" to 28, "caa" to 257,
+        "srv" to 33, "a" to 1, "aaaa" to 28, "caa" to 257, "https" to 65,
     )
 
     /** Tipe yang dipakai server NISA SlowDNS: selalu dicoba paling dulu (kalau resolver tidak menjatuhkannya). */
