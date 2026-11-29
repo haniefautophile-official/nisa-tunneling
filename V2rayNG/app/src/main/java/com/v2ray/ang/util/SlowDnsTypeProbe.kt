@@ -32,10 +32,10 @@ object SlowDnsTypeProbe {
         "srv" to 33, "a" to 1, "aaaa" to 28, "caa" to 257, "https" to 65,
     )
 
-    /** Tipe yang dipakai server NISA SlowDNS: selalu dicoba paling dulu (kalau resolver tidak menjatuhkannya). */
-    const val PREFERRED_TYPE = "aaaa"
+    /** Tipe yang dipakai server Nexus (record HTTPS, type 65): selalu dicoba paling dulu (kalau resolver tidak menjatuhkannya). */
+    const val PREFERRED_TYPE = "https"
 
-    /** Urutan prioritas bawaan: AAAA dulu, sisanya mengikuti urutan di CODES. */
+    /** Urutan prioritas bawaan: HTTPS dulu, sisanya mengikuti urutan di CODES. */
     val ALL_TYPES: List<String> = listOf(PREFERRED_TYPE) + CODES.keys.filter { it != PREFERRED_TYPE }
 
     private const val B32 = "abcdefghijklmnopqrstuvwxyz234567"
@@ -148,10 +148,10 @@ object SlowDnsTypeProbe {
     }
 
     /**
-     * Urutan tipe yang dicoba: [PREFERRED_TYPE] (AAAA) paling depan selama resolver tidak menjatuhkannya,
+     * Urutan tipe yang dicoba: [PREFERRED_TYPE] (HTTPS) paling depan selama resolver tidak menjatuhkannya,
      * lalu SERVED, lalu ANSWERED, tiap kelompok mengikuti [ALL_TYPES]. SILENT dibuang.
-     * [learned] (tipe yang pernah berhasil di jaringan ini) dinaikkan ke depan, tetapi hanya kalau bukan AAAA
-     * yang masih lolos: AAAA tetap yang pertama.
+     * [learned] (tipe yang pernah berhasil di jaringan ini) dinaikkan ke depan, tetapi hanya kalau HTTPS
+     * tidak lolos: HTTPS tetap yang pertama.
      */
     fun rank(results: List<Result>, learned: String? = null): List<String> {
         val names = results.filter { it.verdict != Verdict.SILENT }
