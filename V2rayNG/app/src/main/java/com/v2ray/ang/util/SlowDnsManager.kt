@@ -215,7 +215,7 @@ object SlowDnsManager {
         launchedAt = System.currentTimeMillis()
         val binary = File(p.context.applicationInfo.nativeLibraryDir, "libdnstt.so")
         if (!binary.exists()) {
-            TunnelLog.add("SlowDNS: gagal, libdnstt.so tidak ditemukan")
+            TunnelLog.add("SlowDNS: gagal, komponen koneksi tidak ditemukan")
             params = null
             return
         }
@@ -252,7 +252,7 @@ object SlowDnsManager {
                     cmd += listOf("-udp", if (udp.address.contains(':')) udp.address else udp.address + ":53")
                     cmd += udp.flags
                     qnameOverride = udp.qname
-                    TunnelLog.add("SlowDNS UDP: ${udp.summary}")
+                    TunnelLog.detail("SlowDNS UDP: ${udp.summary}")
                 }
             }
         }
@@ -265,7 +265,7 @@ object SlowDnsManager {
         val floor = qnameFloor(p.domain, USE_DNSTT_COMPAT, NATIVE_CLIENT_ID_SIZE)
         if (qnameOverride != null) {
             val q = qnameOverride.coerceIn(floor.coerceAtMost(MAX_QNAME), MAX_QNAME)
-            if (q != qnameOverride) TunnelLog.add("SlowDNS: qname $qnameOverride di-clamp ke $q (lantai $floor)")
+            if (q != qnameOverride) TunnelLog.detail("SlowDNS: qname $qnameOverride di-clamp ke $q (lantai $floor)")
             fixedQname = true
             currentQname = q
         }
@@ -341,13 +341,13 @@ object SlowDnsManager {
         synchronized(lock) {
             if (myGen != gen) return
             if (fixedQname) {
-                TunnelLog.add("SlowDNS: qname $currentQname ditolak klien (MTU terlalu kecil); naikkan qname atau hapus opsinya")
+                TunnelLog.detail("SlowDNS: qname $currentQname ditolak klien (MTU terlalu kecil)")
                 return
             }
             val k = key(p)
             rejectedQname[k] = currentQname
             learnedQname.remove(k)
-            TunnelLog.add("SlowDNS: qname $currentQname ditolak klien (MTU terlalu kecil), kembali ke bawaan")
+            TunnelLog.detail("SlowDNS: qname $currentQname ditolak klien (MTU terlalu kecil), kembali ke bawaan")
             relaunchLocked(p, 0)
         }
     }
@@ -360,7 +360,8 @@ object SlowDnsManager {
                 autoIndex++
                 currentType = autoCandidates[autoIndex]
                 learnedType[key(p)] = currentType
-                TunnelLog.add("SlowDNS Otomatis: jabat tangan gagal, coba tipe ${currentType.uppercase()}")
+                TunnelLog.add("SlowDNS: gagal terhubung, mencoba ulang")
+                TunnelLog.detail("SlowDNS Otomatis: jabat tangan gagal, coba tipe ${currentType.uppercase()}")
                 relaunchLocked(p, currentQname)
                 return
             }
@@ -370,7 +371,8 @@ object SlowDnsManager {
             val next = nextQname(steps, currentQname, rejectedQname[k] ?: 0) ?: run {
                 if (autoMode) {
                     learnedType.remove(k)
-                    TunnelLog.add("SlowDNS Otomatis: semua tipe dan qname sudah dicoba, jabat tangan tetap gagal; cek tipe record di server")
+                    TunnelLog.add("SlowDNS: gagal terhubung, periksa jaringan atau pengaturan akun")
+                    TunnelLog.detail("SlowDNS Otomatis: semua tipe dan qname sudah dicoba, jabat tangan tetap gagal; cek tipe record di server")
                 }
                 return
             }
@@ -379,7 +381,8 @@ object SlowDnsManager {
                 autoIndex = 0
                 currentType = autoCandidates[0]
             }
-            TunnelLog.add("SlowDNS: jabat tangan timeout berulang, coba -max-qname-len $next")
+            TunnelLog.add("SlowDNS: koneksi lambat, mencoba ulang")
+            TunnelLog.detail("SlowDNS: jabat tangan timeout berulang, coba -max-qname-len $next")
             relaunchLocked(p, next)
         }
     }
@@ -402,7 +405,7 @@ object SlowDnsManager {
             if (now - launchedAt < 60_000L) return false
             if (now - lastWatchdogRestart < 60_000L) return false
             lastWatchdogRestart = now
-            TunnelLog.add("SlowDNS: ping gagal berulang, dnstt dimulai ulang (port sumber baru)")
+            TunnelLog.add("SlowDNS: ping gagal berulang, koneksi dimulai ulang")
             relaunchLocked(p, currentQname)
             return true
         }
@@ -414,7 +417,7 @@ object SlowDnsManager {
             val p = params ?: return false
             if (!isActive()) return false
             lastWatchdogRestart = System.currentTimeMillis()
-            TunnelLog.add("SlowDNS: dnstt dimulai ulang setelah mode pesawat")
+            TunnelLog.add("SlowDNS: koneksi dimulai ulang setelah mode pesawat")
             relaunchLocked(p, currentQname)
             return true
         }
