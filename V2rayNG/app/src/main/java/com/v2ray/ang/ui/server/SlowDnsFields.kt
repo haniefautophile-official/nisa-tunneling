@@ -21,7 +21,7 @@ import com.v2ray.ang.ui.compose.FormTextField
  * Semua tipe record yang didukung klien dnstt (libdnstt.so). "Otomatis" = aplikasi menguji tipe yang lolos di DNS lalu memakai yang berhasil.
  * Tipe di sini HARUS sama dengan tipe yang dilayani server SlowDNS.
  */
-val SLOWDNS_TYPE_OPTIONS = listOf("Otomatis", "TXT", "NULL", "CNAME", "MX", "NS", "SRV", "A", "AAAA", "CAA")
+val SLOWDNS_TYPE_OPTIONS = listOf("Otomatis", "TXT", "NULL", "CNAME", "MX", "NS", "SRV", "A", "AAAA", "CAA", "HTTPS")
 
 /** Status form SlowDNS yang dipakai bersama oleh profil Trojan, VMess, dan VLESS. */
 class SlowDnsFormState(
