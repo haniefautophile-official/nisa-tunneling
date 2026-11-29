@@ -38,6 +38,9 @@ jobs:
       - name: Izinkan hapus profil aktif
         run: bash nisa/fix-delete.sh
 
+      - name: Optimasi jaringan (keepalive SSH, DNS, wake lock)
+        run: bash nisa/optimize-network.sh
+
       - name: Seed backup lama NISA1
         env:
           NISA_SEED: ${{ secrets.NISA_CONFIG_KEY || secrets.APP_KEYSTORE_PASSWORD }}
