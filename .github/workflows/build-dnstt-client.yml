@@ -213,7 +213,7 @@ jobs:
                   mm = call_re.search(line)
                   if mm:
                       ind = line[:len(line) - len(line.lstrip())]
-                      out.append(call_re.sub(lambda x: f'{x.group(1)}.SetNoDelay(1, 20, 2, 1)', line))
+                      out.append(call_re.sub(lambda x: f'{x.group(1)}.SetNoDelay(1, 10, 2, 1)', line))
                       out.append(f'{ind}{mm.group(1)}.SetACKNoDelay(true)')
                       out.append(f'{ind}{mm.group(1)}.SetRxMinRto(rxMinRto())')
                   else:
@@ -228,8 +228,8 @@ jobs:
           helper.write_text(
               f'package {pkgs.pop()}\n\n'
               'import (\n\t"os"\n\t"strconv"\n)\n\n'
-              'const (\n\trxMinRtoDefault = 150\n\trxMinRtoMin     = 100\n\trxMinRtoMax     = 500\n)\n\n'
-              '// rxMinRto membaca NISA_KCP_RXMINRTO (ms), bawaan 150, dibatasi 100..500.\n'
+              'const (\n\trxMinRtoDefault = 100\n\trxMinRtoMin     = 100\n\trxMinRtoMax     = 500\n)\n\n'
+              '// rxMinRto membaca NISA_KCP_RXMINRTO (ms), bawaan 100, dibatasi 100..500.\n'
               'func rxMinRto() int {\n'
               '\traw := os.Getenv("NISA_KCP_RXMINRTO")\n'
               '\tif raw == "" {\n\t\treturn rxMinRtoDefault\n\t}\n'
@@ -241,6 +241,39 @@ jobs:
               '}\n',
           )
           print(f'helper ditulis: {helper}')
+          PY
+
+      - name: Patch kecepatan (polling klien dan KCP server)
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re
+
+          def sub(path, old, new, label):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              n = s.count(old)
+              assert n == 1, f'{label}: {path} cocok {n}x, harus 1'
+              p.write_text(s.replace(old, new))
+              print('ok:', label)
+
+          # ---- klien: polling lebih rapat (bawaan 500ms naik gandaan sampai 10s saat idle) ----
+          p = pathlib.Path('client/dns.go')
+          s = p.read_text()
+          s, n1 = re.subn(r'initPollDelay(\s+)= 500 \* time\.Millisecond', r'initPollDelay\1= 100 * time.Millisecond', s)
+          s, n2 = re.subn(r'maxPollDelay(\s+)= 10 \* time\.Second', r'maxPollDelay\1= 1 * time.Second', s)
+          s, n3 = re.subn(r'pollDelayMultiplier(\s+)= 2\.0', r'pollDelayMultiplier\1= 1.5', s)
+          assert (n1, n2, n3) == (1, 1, 1), f'konstanta polling tidak cocok: {n1},{n2},{n3}'
+          p.write_text(s)
+          print('ok: polling klien 100ms..1s x1.5')
+
+          # ---- server: KCP mode cepat (bawaan: interval 100ms, nodelay mati, RTO digandakan) ----
+          sub('vaydns-server/main.go',
+              '\t\tconn.SetNoDelay(\n\t\t\t0, // default nodelay\n\t\t\t0, // default interval\n\t\t\t0, // default resend\n\t\t\t1, // nc=1 => congestion window off\n\t\t)\n',
+              '\t\tconn.SetNoDelay(1, 10, 2, 1)\n\t\tconn.SetACKNoDelay(true)\n\t\tconn.SetRxMinRto(100)\n',
+              'server KCP mode cepat')
           PY
 
       - name: Kompilasi arm64-v8a dan armeabi-v7a
