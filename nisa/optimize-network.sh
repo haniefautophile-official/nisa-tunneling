@@ -171,4 +171,173 @@ def mf(s):
         '    <uses-permission android:name="android.permission.INTERNET" />\n'
         '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n', "manifest")
 patch("V2rayNG/app/src/main/AndroidManifest.xml", mf)
+
+# ---------- 6) Ping log: pakai satu koneksi yang dipertahankan (keep-alive), bukan koneksi baru tiap ping ----------
+def ping(s):
+    if "NISA_PING_KEEP" in s:
+        return s
+    # loop ping berkala memakai koneksi tetap; verify()/testOnce() tetap satu kali jalan
+    s = rep(s, "            if (ping(url)) {\n                fails = 0\n                dnsRestarted = false",
+               "            if (pingKeep(url)) { // NISA_PING_KEEP\n                fails = 0\n                dnsRestarted = false", "loop ping")
+    s = rep(s, "        verifyGen++\n        generation++\n",
+               "        verifyGen++\n        generation++\n        closeKeep()\n", "stop")
+    block = r'''    // NISA_PING_KEEP: ping berkala memakai satu koneksi SOCKS/HTTP yang tetap terbuka lewat tunnel.
+    // Sebelumnya tiap ping membuka koneksi baru (SOCKS + TCP + buka kanal SSH) jadi angkanya 2-3x lipat RTT sebenarnya.
+    // Sekarang hanya ping pertama (atau sesudah koneksi putus) yang menyertakan waktu membuka koneksi.
+    private val keepLock = Any()
+    @Volatile
+    private var keepSock: Socket? = null
+    @Volatile
+    private var keepKey = ""
+
+    private fun closeKeep() {
+        try { keepSock?.close() } catch (_: Exception) { }
+        keepSock = null
+        keepKey = ""
+    }
+
+    private fun openConn(host: String, port: Int, https: Boolean, readTimeout: Int): Socket {
+        val s = Socket()
+        try {
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress("127.0.0.1", SettingsManager.getSocksPort()), 5000)
+            s.soTimeout = readTimeout
+            val input = s.getInputStream()
+            val output = s.getOutputStream()
+            val user = SettingsManager.getSocksUsername()
+            val pass = SettingsManager.getSocksPassword()
+            val useAuth = user != null && pass != null
+            output.write(if (useAuth) byteArrayOf(5, 2, 0, 2) else byteArrayOf(5, 1, 0))
+            output.flush()
+            val greeting = readN(input, 2)
+            if (greeting[0].toInt() != 5) error("balasan SOCKS tidak valid")
+            when (greeting[1].toInt()) {
+                0 -> {}
+                2 -> {
+                    if (!useAuth) error("SOCKS minta autentikasi")
+                    val ub = user!!.toByteArray()
+                    val pb = pass!!.toByteArray()
+                    output.write(byteArrayOf(1, ub.size.toByte()) + ub + byteArrayOf(pb.size.toByte()) + pb)
+                    output.flush()
+                    if (readN(input, 2)[1].toInt() != 0) error("autentikasi SOCKS ditolak")
+                }
+                else -> error("metode SOCKS tidak didukung")
+            }
+            val hb = host.toByteArray()
+            output.write(byteArrayOf(5, 1, 0, 3, hb.size.toByte()) + hb + byteArrayOf((port shr 8).toByte(), port.toByte()))
+            output.flush()
+            val head = readN(input, 4)
+            if (head[1].toInt() != 0) error("CONNECT ditolak (kode ${head[1].toInt()})")
+            val skip = when (head[3].toInt()) {
+                1 -> 6
+                4 -> 18
+                3 -> (readN(input, 1)[0].toInt() and 0xFF) + 2
+                else -> 6
+            }
+            readN(input, skip)
+            if (https) {
+                val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    .createSocket(s, host, port, true) as SSLSocket
+                ssl.soTimeout = readTimeout
+                ssl.startHandshake()
+                return ssl
+            }
+            return s
+        } catch (e: Exception) {
+            try { s.close() } catch (_: Exception) { }
+            throw e
+        }
+    }
+
+    private fun readHeaders(input: InputStream): String {
+        val sb = StringBuilder()
+        while (sb.length < 8192) {
+            val b = input.read()
+            if (b < 0) throw java.io.EOFException("koneksi ditutup")
+            sb.append(b.toChar())
+            if (sb.length >= 4 && sb.endsWith("\r\n\r\n")) return sb.toString()
+        }
+        throw java.io.IOException("header terlalu panjang")
+    }
+
+    /** Ping lewat koneksi yang dipertahankan. Jika koneksi lama sudah mati, otomatis coba sekali lagi dengan koneksi baru. */
+    private fun pingKeep(rawUrl: String): Boolean = synchronized(keepLock) {
+        val slow = SlowDnsManager.isActive()
+        val urlStr = if (slow && rawUrl.startsWith("https://", ignoreCase = true)) "http://" + rawUrl.substring(8) else rawUrl
+        val readTimeout = if (slow) 40_000 else 10_000
+        val u = try { URL(urlStr) } catch (e: Exception) {
+            TunnelLog.add("Ping gagal (${shortReason(e)})")
+            return@synchronized false
+        }
+        val host = u.host
+        val https = u.protocol.equals("https", ignoreCase = true)
+        val port = if (u.port > 0) u.port else if (https) 443 else 80
+        val path = if (u.file.isNullOrEmpty()) "/" else u.file
+        val key = "$host:$port:$https"
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            var fresh = true
+            try {
+                val t0 = System.nanoTime()
+                var conn = keepSock
+                if (conn != null && keepKey == key && !conn.isClosed) {
+                    fresh = false
+                } else {
+                    closeKeep()
+                    conn = openConn(host, port, https, readTimeout)
+                    keepSock = conn
+                    keepKey = key
+                }
+                conn.soTimeout = readTimeout
+                val out = conn.getOutputStream()
+                out.write("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: NISA-ping\r\nConnection: keep-alive\r\n\r\n".toByteArray())
+                out.flush()
+                val input = conn.getInputStream()
+                val hdr = readHeaders(input)
+                val ms = (System.nanoTime() - t0) / 1_000_000
+                val status = hdr.substringBefore("\r\n")
+                if (!status.startsWith("HTTP/")) {
+                    TunnelLog.add("Ping gagal (tunnel tidak membalas)")
+                    closeKeep()
+                    return@synchronized false
+                }
+                val code = status.split(" ").getOrNull(1) ?: "?"
+                val lower = hdr.lowercase()
+                // Habiskan isi balasan supaya koneksi bisa dipakai lagi; kalau tidak bisa, tutup saja
+                var reusable = !lower.contains("connection: close")
+                val codeInt = code.toIntOrNull() ?: 0
+                if (codeInt != 204 && codeInt != 304) {
+                    val cl = Regex("content-length:\\s*(\\d+)").find(lower)?.groupValues?.get(1)?.toLongOrNull()
+                    if (cl != null && cl <= 65536) {
+                        var left = cl
+                        val buf = ByteArray(1024)
+                        while (left > 0) {
+                            val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                            if (r < 0) { reusable = false; break }
+                            left -= r
+                        }
+                    } else {
+                        reusable = false
+                    }
+                }
+                if (!reusable) closeKeep()
+                val ok = codeInt in 200..399
+                TunnelLog.add(if (ok) "Ping $code OK (${ms}ms)" else "Ping $code (${ms}ms)")
+                return@synchronized ok
+            } catch (e: Exception) {
+                closeKeep()
+                // Koneksi lama biasanya ditutup server saat diam: ulangi sekali dengan koneksi baru, belum dihitung gagal
+                if (!fresh && attempt < 2) continue
+                TunnelLog.add("Ping gagal (${shortReason(e)})")
+                return@synchronized false
+            }
+        }
+        false
+    }
+
+'''
+    return rep(s, "    /** Menyalin baris [Warning]/[Error] dari log core (tag GoLog) ke tab LOG. */\n",
+               block + "    /** Menyalin baris [Warning]/[Error] dari log core (tag GoLog) ke tab LOG. */\n", "anchor mirror")
+patch(f"{java}/util/AutoPing.kt", ping)
 PY
