@@ -167,22 +167,22 @@ object SlowDnsManager {
             val ranked: List<String>
             if (udpAddr.isNotEmpty()) {
                 val results = SlowDnsTypeProbe.probeAll(udpAddr, p.domain)
-                TunnelLog.add("SlowDNS Otomatis: probe $udpAddr -> ${results.joinToString(" ")}")
+                TunnelLog.detail("SlowDNS Otomatis: probe $udpAddr -> ${results.joinToString(" ")}")
                 ranked = SlowDnsTypeProbe.rank(results, learned)
             } else {
-                TunnelLog.add("SlowDNS Otomatis: resolver DoH/DoT/operator, probe dilewati")
+                TunnelLog.detail("SlowDNS Otomatis: resolver DoH/DoT/operator, probe dilewati")
                 ranked = SlowDnsTypeProbe.ALL_TYPES
             }
             synchronized(lock) {
                 if (myGen != gen) return@thread
                 if (ranked.isEmpty()) {
-                    TunnelLog.add("SlowDNS Otomatis: resolver tidak menjawab tipe record apa pun, tetap coba AAAA")
+                    TunnelLog.detail("SlowDNS Otomatis: resolver tidak menjawab tipe record apa pun, tetap coba ${SlowDnsTypeProbe.PREFERRED_TYPE.uppercase()}")
                 }
                 autoCandidates = ranked.ifEmpty { listOf(SlowDnsTypeProbe.PREFERRED_TYPE) }.take(AUTO_MAX_CANDIDATES)
                 autoIndex = 0
                 currentType = autoCandidates[0]
                 learnedType[k] = currentType
-                TunnelLog.add("SlowDNS Otomatis: mencoba ${currentType.uppercase()} (urutan ${autoCandidates.joinToString(",") { it.uppercase() }})")
+                TunnelLog.detail("SlowDNS Otomatis: mencoba ${currentType.uppercase()} (urutan ${autoCandidates.joinToString(",") { it.uppercase() }})")
                 launchLocked(p)
             }
         }
