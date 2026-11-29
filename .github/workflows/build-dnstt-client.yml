@@ -1,4 +1,4 @@
-name: Build dnstt client (Android, semua tipe record)
+name: Build dnstt client (Android, semua tipe record) + server Nexus
 
 # Tahap 1: hanya membangun klien SlowDNS untuk Android. Tidak menyentuh build APK utama.
 on:
@@ -34,6 +34,101 @@ jobs:
           assert s.count(old) == 1, "blok tidak ditemukan"
           open(p, "w").write(s.replace(old, ""))
           print("patch ok")
+          PY
+
+      - name: Tambah record type 65 (HTTPS) di klien dan server
+        working-directory: vaydns
+        run: |
+          python3 - <<'PY'
+          import pathlib
+
+          def sub(path, old, new, label):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              assert s.count(old) == 1, f"{label}: anchor muncul {s.count(old)}x di {path}"
+              p.write_text(s.replace(old, new))
+              print("ok:", label)
+
+          # ---- dns/dns.go: konstanta, parser nama tipe, encode/decode RDATA HTTPS (type 65) ----
+          sub("dns/dns.go", "\tRRTypeCAA   = 257\n", "\tRRTypeCAA   = 257\n\tRRTypeHTTPS = 65\n", "const HTTPS")
+          sub("dns/dns.go", '\tcase "caa":\n\t\treturn RRTypeCAA, nil\n',
+              '\tcase "caa":\n\t\treturn RRTypeCAA, nil\n\tcase "https", "65":\n\t\treturn RRTypeHTTPS, nil\n', "ParseRecordType https")
+          with open("dns/dns.go", "a") as f:
+              f.write('''
+          // NISA_HTTPS65: payload dibungkus sebagai RDATA record HTTPS (type 65, RFC 9460) yang valid:
+          // SvcPriority=1, TargetName=root, satu SvcParam kunci privat 65280 berisi payload.
+          // Bentuk yang valid membuat resolver operator tidak menjatuhkannya.
+          const httpsParamKey = 65280
+
+          // EncodeRDataHTTPS membungkus p sebagai RDATA HTTPS.
+          func EncodeRDataHTTPS(p []byte) []byte {
+          	if len(p) > 0xFFFF {
+          		p = p[:0xFFFF]
+          	}
+          	rdata := make([]byte, 0, 7+len(p))
+          	rdata = append(rdata, 0x00, 0x01) // SvcPriority 1 (ServiceMode)
+          	rdata = append(rdata, 0x00)       // TargetName: root
+          	rdata = append(rdata, byte(httpsParamKey>>8), byte(httpsParamKey&0xFF))
+          	rdata = append(rdata, byte(len(p)>>8), byte(len(p)&0xFF))
+          	rdata = append(rdata, p...)
+          	return rdata
+          }
+
+          // DecodeRDataHTTPS mengambil payload dari SvcParam kunci httpsParamKey.
+          func DecodeRDataHTTPS(p []byte) ([]byte, error) {
+          	if len(p) < 3 {
+          		return nil, io.ErrUnexpectedEOF
+          	}
+          	i := 2 // lewati SvcPriority
+          	// TargetName: urutan label tanpa kompresi, diakhiri label panjang 0
+          	for {
+          		if i >= len(p) {
+          			return nil, io.ErrUnexpectedEOF
+          		}
+          		l := int(p[i])
+          		i++
+          		if l == 0 {
+          			break
+          		}
+          		if l&0xC0 != 0 {
+          			return nil, fmt.Errorf("HTTPS RDATA: kompresi nama tidak didukung")
+          		}
+          		i += l
+          	}
+          	for i+4 <= len(p) {
+          		key := int(p[i])<<8 | int(p[i+1])
+          		vlen := int(p[i+2])<<8 | int(p[i+3])
+          		i += 4
+          		if i+vlen > len(p) {
+          			return nil, io.ErrUnexpectedEOF
+          		}
+          		if key == httpsParamKey {
+          			return p[i : i+vlen], nil
+          		}
+          		i += vlen
+          	}
+          	return nil, fmt.Errorf("HTTPS RDATA: parameter payload tidak ada")
+          }
+          ''')
+
+          # ---- server ----
+          sub("vaydns-server/main.go",
+              "\tcase dns.RRTypeCAA:\n\t\trec.Resp.Answer[0].Data = dns.EncodeRDataCAA(data)\n",
+              "\tcase dns.RRTypeHTTPS:\n\t\trec.Resp.Answer[0].Data = dns.EncodeRDataHTTPS(data)\n"
+              "\tcase dns.RRTypeCAA:\n\t\trec.Resp.Answer[0].Data = dns.EncodeRDataCAA(data)\n", "server encode")
+          sub("vaydns-server/main.go",
+              "\tcase dns.RRTypeCAA:\n\t\tmaxEncodedPayload = computeMaxEncodedPayload(maxUDPPayload, dns.EncodeRDataCAA)\n",
+              "\tcase dns.RRTypeHTTPS:\n\t\tmaxEncodedPayload = computeMaxEncodedPayload(maxUDPPayload, dns.EncodeRDataHTTPS)\n"
+              "\tcase dns.RRTypeCAA:\n\t\tmaxEncodedPayload = computeMaxEncodedPayload(maxUDPPayload, dns.EncodeRDataCAA)\n", "server mtu")
+          sub("vaydns-server/main.go",
+              '\t\t\tif recordType != dns.RRTypeTXT {\n\t\t\t\tlog.Warnf("-dnstt-compat forces record-type to txt; ignoring -record-type %s", recordTypeStr)\n\t\t\t\trecordType = dns.RRTypeTXT\n\t\t\t}\n',
+              "", "server compat tidak memaksa txt")
+
+          # ---- client ----
+          sub("client/dns.go",
+              "\tcase dns.RRTypeCAA:\n\t\tpayload, err = dns.DecodeRDataCAA(answer.Data)\n",
+              "\tcase dns.RRTypeHTTPS:\n\t\tpayload, err = dns.DecodeRDataHTTPS(answer.Data)\n"
+              "\tcase dns.RRTypeCAA:\n\t\tpayload, err = dns.DecodeRDataCAA(answer.Data)\n", "client decode")
           PY
 
       - name: Patch KCP mode cepat
@@ -159,7 +254,22 @@ jobs:
           ls -la ../out/*/
           file ../out/*/libdnstt.so
 
+      - name: Kompilasi server Nexus (Linux) dengan type 65
+        working-directory: vaydns
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p ../outsrv/amd64 ../outsrv/arm64
+          GOOS=linux GOARCH=amd64 go build -mod=vendor -trimpath -ldflags="-s -w" -o ../outsrv/amd64/nexus-server ./vaydns-server
+          GOOS=linux GOARCH=arm64 go build -mod=vendor -trimpath -ldflags="-s -w" -o ../outsrv/arm64/nexus-server ./vaydns-server
+          ls -la ../outsrv/*/
+
       - uses: actions/upload-artifact@v4
         with:
           name: dnstt-client-android
           path: out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-server-linux
+          path: outsrv/
