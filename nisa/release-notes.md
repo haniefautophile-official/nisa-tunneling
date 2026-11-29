@@ -1,3 +1,8 @@
+# 2.4.43
+
+- Pengoptimalan koneksi: koneksi lebih cepat tersambung dan lebih stabil, dan tab Log lebih ringkas.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.42
 
 - Pengoptimalan koneksi dan kecepatan: ping lebih rendah dan koneksi lebih stabil, terutama untuk SlowDNS.
