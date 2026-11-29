@@ -148,20 +148,17 @@ object SlowDnsTypeProbe {
     }
 
     /**
-     * Urutan tipe yang dicoba: [PREFERRED_TYPE] (HTTPS) paling depan selama resolver tidak menjatuhkannya,
-     * lalu SERVED, lalu ANSWERED, tiap kelompok mengikuti [ALL_TYPES]. SILENT dibuang.
-     * [learned] (tipe yang pernah berhasil di jaringan ini) dinaikkan ke depan, tetapi hanya kalau HTTPS
-     * tidak lolos: HTTPS tetap yang pertama.
+     * Urutan tipe yang dicoba: [PREFERRED_TYPE] (HTTPS) SELALU paling depan, walaupun probe tidak mendapat balasan
+     * untuknya. Server Nexus tidak membalas query acak milik probe (balasannya hanya untuk klien sungguhan), jadi
+     * "diam" di probe tidak berarti HTTPS tidak jalan. Kalau jabat tangan HTTPS memang gagal, SlowDnsManager
+     * otomatis pindah ke tipe berikutnya. Sisanya: SERVED dulu, lalu ANSWERED, mengikuti [ALL_TYPES]; SILENT dibuang.
+     * [learned] tidak dipakai lagi untuk urutan (parameter dipertahankan supaya pemanggil tidak berubah).
      */
+    @Suppress("UNUSED_PARAMETER")
     fun rank(results: List<Result>, learned: String? = null): List<String> {
-        val names = results.filter { it.verdict != Verdict.SILENT }
+        val rest = results.filter { it.verdict != Verdict.SILENT && it.type != PREFERRED_TYPE }
             .sortedWith(compareBy({ if (it.verdict == Verdict.SERVED) 0 else 1 }, { ALL_TYPES.indexOf(it.type) }))
             .map { it.type }
-        val front = when {
-            PREFERRED_TYPE in names -> PREFERRED_TYPE
-            learned != null && learned in names -> learned
-            else -> null
-        }
-        return if (front != null) listOf(front) + names.filter { it != front } else names
+        return listOf(PREFERRED_TYPE) + rest
     }
 }
