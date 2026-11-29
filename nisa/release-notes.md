@@ -1,3 +1,11 @@
+# 2.4.42
+
+- Pengoptimalan koneksi dan kecepatan: ping lebih rendah dan koneksi lebih stabil, terutama untuk SlowDNS.
+  Type Otomatis kini memilih tipe terbaik lebih cepat dan tab Log tetap ringkas.
+- Menu Promosi diperbarui: kini berisi layanan NISA (NISA VPN, bot Telegram, NISA AI, NISA API Key, dan
+  tools NISA Agent AI).
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.41
 
 - Optimasi ukuran dan kecepatan: APK rilis sekarang di-shrink (R8 + buang resource tak terpakai), jadi
