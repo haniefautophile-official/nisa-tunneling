@@ -1,3 +1,8 @@
+# 2.4.44
+
+- Pengoptimalan koneksi dan stabilitas.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.43
 
 - Pengoptimalan koneksi: koneksi lebih cepat tersambung dan lebih stabil, dan tab Log lebih ringkas.
