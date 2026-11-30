@@ -77,7 +77,7 @@ object SlowDnsManager {
     private var fixedQname = false
     private var gen = 0
 
-    // Type "Otomatis": probe tipe record yang lolos di resolver, lalu coba satu per satu sampai jabat tangan berhasil.
+    // Type "Otomatis": langsung memakai tipe server Nexus (PREFERRED_TYPE), tanpa probe.
     private var autoMode = false
     private var autoCandidates: List<String> = emptyList()
     private var autoIndex = 0
@@ -155,39 +155,16 @@ object SlowDnsManager {
     }
 
     /**
-     * Type "Otomatis": probe di thread latar (tidak menahan lock), lalu jalankan klien dengan tipe teratas.
-     * Kalau start() dipanggil lagi atau stop() dipanggil selama probe, hasil probe dibuang (cek gen).
+     * Type "Otomatis": langsung jalankan klien dengan tipe server Nexus, tanpa probe dan tanpa fallback tipe.
      */
     private fun startAutoLocked(p: Params) {
-        val myGen = gen
-        val k = key(p)
-        val learned = learnedType[k]
-        thread(isDaemon = true, name = "nisa-slowdns-probe") {
-            val isUdp = p.doh.isNotEmpty() && !p.doh.startsWith("http", ignoreCase = true) &&
-                !p.doh.startsWith("tls://", ignoreCase = true)
-            val udpAddr = if (isUdp) SlowDnsUdpOptions.firstAddress(SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT).address) else ""
-            val ranked: List<String>
-            if (udpAddr.isNotEmpty()) {
-                val results = SlowDnsTypeProbe.probeAll(udpAddr, p.domain)
-                TunnelLog.detail("SlowDNS Otomatis: probe $udpAddr -> ${results.joinToString(" ")}")
-                ranked = SlowDnsTypeProbe.rank(results, learned)
-            } else {
-                TunnelLog.detail("SlowDNS Otomatis: resolver DoH/DoT/operator, probe dilewati")
-                ranked = SlowDnsTypeProbe.ALL_TYPES
-            }
-            synchronized(lock) {
-                if (myGen != gen) return@thread
-                if (ranked.isEmpty()) {
-                    TunnelLog.detail("SlowDNS Otomatis: resolver tidak menjawab tipe record apa pun, tetap coba ${SlowDnsTypeProbe.PREFERRED_TYPE.uppercase()}")
-                }
-                autoCandidates = ranked.ifEmpty { listOf(SlowDnsTypeProbe.PREFERRED_TYPE) }.take(AUTO_MAX_CANDIDATES)
-                autoIndex = 0
-                currentType = autoCandidates[0]
-                learnedType[k] = currentType
-                TunnelLog.detail("SlowDNS Otomatis: mencoba ${currentType.uppercase()} (urutan ${autoCandidates.joinToString(",") { it.uppercase() }})")
-                launchLocked(p)
-            }
-        }
+        // Otomatis = langsung pakai tipe yang dilayani server Nexus, tanpa probe dan tanpa pindah tipe.
+        // Probe sebelumnya menambah jeda beberapa detik dan fallback ke tipe lain hanya membuang waktu
+        // karena server tidak melayani tipe itu. Log sengaja tidak menyebut nama tipe.
+        autoCandidates = listOf(SlowDnsTypeProbe.PREFERRED_TYPE)
+        autoIndex = 0
+        currentType = autoCandidates[0]
+        launchLocked(p)
     }
 
     fun stop() {
@@ -400,7 +377,7 @@ object SlowDnsManager {
                 autoIndex++
                 currentType = autoCandidates[autoIndex]
                 learnedType[key(p)] = currentType
-                TunnelLog.add("SlowDNS Otomatis: jabat tangan gagal, coba tipe ${currentType.uppercase()}")
+                TunnelLog.add("SlowDNS Otomatis: jabat tangan gagal, coba lagi")
                 relaunchLocked(p, currentQname)
                 return
             }
@@ -410,7 +387,7 @@ object SlowDnsManager {
             val next = nextQname(steps, currentQname, rejectedQname[k] ?: 0) ?: run {
                 if (autoMode) {
                     learnedType.remove(k)
-                    TunnelLog.add("SlowDNS Otomatis: semua tipe dan qname sudah dicoba, jabat tangan tetap gagal; cek tipe record di server")
+                    TunnelLog.add("SlowDNS Otomatis: semua percobaan sudah dilakukan, jabat tangan tetap gagal; cek konfigurasi server")
                 }
                 return
             }
