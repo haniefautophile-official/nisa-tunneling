@@ -276,6 +276,98 @@ jobs:
               'server KCP mode cepat')
           PY
 
+      - name: Multi-resolver UDP (bergantian per query, seperti HC)
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+
+          def sub(path, old, new, label):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              assert s.count(old) == 1, f"{label}: anchor muncul {s.count(old)}x di {path}"
+              p.write_text(s.replace(old, new))
+              print("ok:", label)
+
+          # NISA_MULTI_RESOLVER: -udp boleh berisi beberapa alamat dipisah koma. Tiap query dikirim ke
+          # resolver berikutnya secara bergantian (round-robin), sehingga pembatasan laju resolver
+          # operator terbagi ke beberapa alamat. Satu alamat = perilaku lama.
+          pathlib.Path("client/udp_multi.go").write_text("""package client
+
+          import (
+          	"fmt"
+          	"net"
+          	"strings"
+          	"sync/atomic"
+          )
+
+          // NISA_MULTI_RESOLVER: daftar resolver UDP yang dipakai bergantian per query.
+          type resolverPool struct {
+          	addrs []net.Addr
+          	next  atomic.Uint32
+          }
+
+          // pick mengembalikan resolver berikutnya; def dipakai kalau daftar kosong atau cuma satu.
+          func (p *resolverPool) pick(def net.Addr) net.Addr {
+          	n := len(p.addrs)
+          	if n < 2 {
+          		return def
+          	}
+          	i := p.next.Add(1) - 1
+          	return p.addrs[int(i%uint32(n))]
+          }
+
+          // SetResolvers mengisi daftar resolver; dipanggil sebelum ada query keluar.
+          func (c *UDPPacketConn) SetResolvers(addrs []net.Addr) {
+          	c.pool.addrs = addrs
+          }
+
+          // parseUDPResolvers memecah "a:53,b:53" menjadi alamat pertama dan seluruh daftar.
+          func parseUDPResolvers(list string) (*net.UDPAddr, []net.Addr, error) {
+          	var first *net.UDPAddr
+          	var all []net.Addr
+          	for _, rs := range strings.Split(list, ",") {
+          		rs = strings.TrimSpace(rs)
+          		if rs == "" {
+          			continue
+          		}
+          		ua, err := net.ResolveUDPAddr("udp", rs)
+          		if err != nil {
+          			return nil, nil, err
+          		}
+          		if first == nil {
+          			first = ua
+          		}
+          		all = append(all, ua)
+          	}
+          	if first == nil {
+          		return nil, nil, fmt.Errorf("udp resolver list is empty")
+          	}
+          	return first, all, nil
+          }
+          """)
+          print("ok: client/udp_multi.go")
+
+          sub("client/udp.go",
+              "\tforgedStats     *ForgedStats\n\t*turbotunnel.QueuePacketConn\n}",
+              "\tforgedStats     *ForgedStats\n\tpool            resolverPool\n\t*turbotunnel.QueuePacketConn\n}",
+              "UDPPacketConn.pool")
+          sub("client/udp.go",
+              "_, err = conn.WriteTo(p, c.remoteAddr)",
+              "_, err = conn.WriteTo(p, c.pool.pick(c.remoteAddr))",
+              "kirim ke resolver bergantian")
+          sub("client/client.go",
+              'addr, err := net.ResolveUDPAddr("udp", r.ResolverAddr)',
+              'addr, udpAddrs, err := parseUDPResolvers(r.ResolverAddr)',
+              "parse daftar resolver")
+          sub("client/client.go",
+              "\t\t\tt.forgedStats = forgedStats\n",
+              "\t\t\tt.forgedStats = forgedStats\n\t\t\tconn.SetResolvers(udpAddrs)\n",
+              "SetResolvers")
+          PY
+
       - name: Kompilasi arm64-v8a dan armeabi-v7a
         working-directory: vaydns
         env:
