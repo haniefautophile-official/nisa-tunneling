@@ -18,10 +18,10 @@ import com.v2ray.ang.ui.compose.FormDropdownField
 import com.v2ray.ang.ui.compose.FormTextField
 
 /**
- * Semua tipe record yang didukung klien dnstt (libdnstt.so). "Otomatis" = aplikasi menguji tipe yang lolos di DNS lalu memakai yang berhasil.
+ * Semua tipe record yang didukung klien dnstt (libdnstt.so). "Otomatis" = langsung memakai tipe server Nexus (tanpa probe).
  * Tipe di sini HARUS sama dengan tipe yang dilayani server SlowDNS.
  */
-val SLOWDNS_TYPE_OPTIONS = listOf("Otomatis", "TXT", "NULL", "CNAME", "MX", "NS", "SRV", "A", "AAAA", "CAA", "HTTPS")
+val SLOWDNS_TYPE_OPTIONS = listOf("Otomatis", "TXT", "NULL", "CNAME", "MX", "NS", "SRV", "A", "AAAA", "CAA")
 
 /** Status form SlowDNS yang dipakai bersama oleh profil Trojan, VMess, dan VLESS. */
 class SlowDnsFormState(
@@ -93,7 +93,7 @@ fun SlowDnsFields(state: SlowDnsFormState) {
             state.type,
             SLOWDNS_TYPE_OPTIONS,
             { state.type = it },
-            supportingText = "Otomatis: uji tipe yang lolos lalu pakai yang berhasil. Manual: harus sama dengan server"
+            supportingText = "Otomatis: langsung terhubung sesuai server. Manual: harus sama dengan server"
         )
         FormTextField(
             label = "NS Domain (contoh: ns.domain.com)",
