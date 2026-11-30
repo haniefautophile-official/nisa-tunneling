@@ -78,4 +78,33 @@ class SlowDnsUdpOptionsTest {
         val s = p("1.1.1.1|queue=128,window=512").summary
         assertTrue(s.contains("queue=1024") && s.contains("window=512"))
     }
+
+    @Test
+    fun resolverListSplitsDedupesAndAddsPort() {
+        assertEquals(
+            listOf("1.1.1.1:53", "2.2.2.2:5353"),
+            SlowDnsUdpOptions.resolverList(" 1.1.1.1, 2.2.2.2:5353 ,1.1.1.1,, "),
+        )
+        assertEquals(listOf("1.1.1.1:53"), SlowDnsUdpOptions.resolverList("1.1.1.1"))
+    }
+
+    @Test
+    fun firstAddressTakesFirstOfList() {
+        assertEquals("1.1.1.1", SlowDnsUdpOptions.firstAddress("1.1.1.1,2.2.2.2"))
+        assertEquals("", SlowDnsUdpOptions.firstAddress(" , "))
+    }
+
+    @Test
+    fun parseKeepsAddressListIntactBeforeSeparator() {
+        val o = p("1.1.1.1,2.2.2.2|queue=256,window=64")
+        assertEquals("1.1.1.1,2.2.2.2", o.address)
+        assertTrue(o.flags.containsAll(listOf("-queue-size", "256", "-kcp-window-size", "64")))
+    }
+
+    @Test
+    fun poolDefaultsOnAndCanBeDisabled() {
+        assertTrue(p("1.1.1.1").pool)
+        assertTrue(!p("1.1.1.1|pool=0").pool)
+        assertTrue(p("1.1.1.1|pool=auto").warnings.isEmpty())
+    }
 }
