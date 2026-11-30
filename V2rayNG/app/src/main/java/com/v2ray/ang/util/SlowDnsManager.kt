@@ -312,7 +312,12 @@ object SlowDnsManager {
         )
 
         try {
-            val pr = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+            // libdnstt dibangun GOOS=linux, jadi Go tidak tahu folder CA Android -> DoH gagal "x509: unknown authority".
+            // Tunjukkan folder CA sistem Android (Android 14+ di /apex, versi lama di /system; yang tidak ada diabaikan).
+            pb.environment()["SSL_CERT_DIR"] =
+                "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
+            val pr = pb.start()
             process = pr
             val myGen = gen
             thread(isDaemon = true, name = "nisa-slowdns-out") { watch(pr, myGen, p) }
