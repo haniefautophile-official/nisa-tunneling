@@ -7,6 +7,14 @@ package com.v2ray.ang.util
  *   112.215.198.254|rps=40,workers=20,timeout=1500ms
  *   112.215.198.254:53|shared=1,rps=40
  *
+ * Pool otomatis: kalau hanya satu alamat diisi, aplikasi menambah DNS operator dari jaringan aktif
+ * (maksimal 4 resolver bergantian). Matikan dengan pool=0.
+ *
+ * Beberapa resolver manual: pisahkan alamat dengan koma sebelum '|'. Klien mengirim tiap query ke resolver
+ * berikutnya secara bergantian, sehingga pembatasan laju operator terbagi:
+ *
+ *   202.152.254.65,202.152.254.67,202.152.254.89,202.152.254.91|queue=256,window=64
+ *
  * Kunci: rps (batas query/detik), workers (jumlah worker UDP), timeout (tunggu balasan per query),
  * shared (1 = satu socket bersama; workers dan timeout lalu diabaikan klien).
  * Kunci tambahan (di luar rentang di-clamp, peringatan masuk Log):
@@ -23,10 +31,22 @@ object SlowDnsUdpOptions {
         val summary: String,
         val warnings: List<String>,
         val qname: Int? = null,
+        val pool: Boolean = true,
     )
 
+    private const val MAX_RESOLVERS = 8
+
+    /** Pecah daftar alamat (dipisah koma), buang kosong dan duplikat, tambahkan :53 bila tanpa port. */
+    fun resolverList(address: String): List<String> =
+        address.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            .map { if (it.contains(':')) it else "$it:53" }
+            .distinct().take(MAX_RESOLVERS)
+
+    /** Alamat pertama saja (untuk probe tipe record). Kosong kalau daftar kosong. */
+    fun firstAddress(address: String): String = address.split(',').map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: ""
+
     private val durationRe = Regex("^([0-9]{1,5})(ms|s)$")
-    private val KNOWN_KEYS = setOf("rps", "workers", "timeout", "shared", "qname", "queue", "window", "openstream", "idle")
+    private val KNOWN_KEYS = setOf("rps", "workers", "timeout", "shared", "qname", "queue", "window", "openstream", "idle", "pool")
     const val QNAME_MIN = 60
     const val QNAME_MAX = 253
     private const val QUEUE_DEFAULT = 512 // bawaan klien (turbotunnel.QueueSize)
@@ -128,6 +148,15 @@ object SlowDnsUdpOptions {
             queue = raised
         }
 
+        val pool = when (values["pool"]?.lowercase()) {
+            null, "1", "true", "yes", "on", "auto" -> true
+            "0", "false", "no", "off" -> false
+            else -> {
+                warnings += "pool=${values["pool"]} tidak valid, diabaikan"
+                true
+            }
+        }
+
         val flags = mutableListOf<String>()
         val parts = mutableListOf<String>()
         if (shared) {
@@ -154,6 +183,6 @@ object SlowDnsUdpOptions {
         openStreamMs?.let { flags += listOf("-open-stream-timeout", "${it}ms"); parts += "openstream=${it}ms" }
         idleMs?.let { flags += listOf("-idle-timeout", "${it}ms"); parts += "idle=${it}ms" }
         qname?.let { parts += "qname=$it" }
-        return Parsed(address, flags, parts.joinToString(" "), warnings, qname)
+        return Parsed(address, flags, parts.joinToString(" "), warnings, qname, pool)
     }
 }
