@@ -2,6 +2,8 @@ package com.v2ray.ang.util
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import java.net.Inet4Address
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -163,7 +165,7 @@ object SlowDnsManager {
         thread(isDaemon = true, name = "nisa-slowdns-probe") {
             val isUdp = p.doh.isNotEmpty() && !p.doh.startsWith("http", ignoreCase = true) &&
                 !p.doh.startsWith("tls://", ignoreCase = true)
-            val udpAddr = if (isUdp) SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT).address else ""
+            val udpAddr = if (isUdp) SlowDnsUdpOptions.firstAddress(SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT).address) else ""
             val ranked: List<String>
             if (udpAddr.isNotEmpty()) {
                 val results = SlowDnsTypeProbe.probeAll(udpAddr, p.domain)
@@ -200,6 +202,33 @@ object SlowDnsManager {
         }
         process = null
         params = null
+    }
+
+    /** Maksimal resolver bergantian (alamat yang diisi + DNS operator). */
+    private const val POOL_MAX = 4
+
+    /**
+     * DNS operator dari jaringan aktif non-VPN (IPv4 publik saja). Hanya dari satu jaringan supaya
+     * DNS WiFi dan seluler tidak tercampur. Kosong kalau tidak terbaca.
+     */
+    @Suppress("DEPRECATION")
+    private fun operatorDns(context: Context): List<String> = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val nets = cm.allNetworks.mapNotNull { n ->
+            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
+            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            Triple(n, validated, cm.getLinkProperties(n))
+        }
+        val best = nets.sortedByDescending { it.second }.firstOrNull { it.third?.dnsServers?.isNotEmpty() == true }
+        best?.third?.dnsServers.orEmpty()
+            .filterIsInstance<Inet4Address>()
+            .filter { !it.isSiteLocalAddress && !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isLinkLocalAddress }
+            .mapNotNull { it.hostAddress }
+            .distinct()
+    } catch (_: Exception) {
+        emptyList()
     }
 
     private fun networkKey(context: Context): String = try {
@@ -245,14 +274,20 @@ object SlowDnsManager {
                 // Mode UDP: "alamat[:port]" boleh diikuti "|rps=..,workers=..,timeout=..,shared=1" (lihat SlowDnsUdpOptions).
                 val udp = SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT)
                 udp.warnings.forEach { TunnelLog.add("SlowDNS: $it") }
-                if (udp.address.isEmpty()) {
+                var resolvers = SlowDnsUdpOptions.resolverList(udp.address)
+                // Satu alamat saja + pool aktif: tambahkan DNS operator supaya query bergantian antar resolver.
+                if (resolvers.size == 1 && udp.pool) {
+                    val extra = operatorDns(p.context).map { "$it:53" }.filter { it !in resolvers }
+                    resolvers = (resolvers + extra).take(POOL_MAX)
+                }
+                if (resolvers.isEmpty()) {
                     TunnelLog.add("SlowDNS: alamat resolver kosong sebelum '|', pakai DoH bawaan")
                     cmd += listOf("-doh", DEFAULT_DOH)
                 } else {
-                    cmd += listOf("-udp", if (udp.address.contains(':')) udp.address else udp.address + ":53")
+                    cmd += listOf("-udp", resolvers.joinToString(","))
                     cmd += udp.flags
                     qnameOverride = udp.qname
-                    TunnelLog.add("SlowDNS UDP: ${udp.summary}")
+                    TunnelLog.add("SlowDNS UDP: ${resolvers.size} resolver bergantian (${resolvers.joinToString(" ")}) ${udp.summary}")
                 }
             }
         }
