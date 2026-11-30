@@ -368,6 +368,339 @@ jobs:
               "SetResolvers")
           PY
 
+      - name: Instrumentasi diagnosa Nexus (KCP, drop antrean, tiba per query)
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Hanya mengukur. SetNoDelay, SetWindowSize, dan alur paket tidak disentuh.
+          mkdir -p /tmp/nisa-diag
+          cat > /tmp/nisa-diag/turbotunnel_nisa_diag.go <<'GO_TT'
+          package turbotunnel
+
+          // NISA-DIAG: counter drop untuk instrumentasi. Hanya menghitung, tidak mengubah perilaku antrean.
+          var (
+          	DiagDropIn    uint64 // paket masuk dibuang karena recvQueue penuh
+          	DiagDropOut   uint64 // paket keluar dibuang karena SendQueue penuh
+          	DiagDropStash uint64 // paket di-stash dibuang karena stash sudah terisi
+          )
+
+          // RecvQueueLen mengembalikan jumlah paket yang menunggu di recvQueue.
+          func (c *QueuePacketConn) RecvQueueLen() int { return len(c.recvQueue) }
+          GO_TT
+          cat > /tmp/nisa-diag/nisa_diag.go <<'GO_SRV'
+          package main
+
+          import (
+          	"fmt"
+          	"net"
+          	"os"
+          	"os/signal"
+          	"sort"
+          	"sync"
+          	"sync/atomic"
+          	"syscall"
+          	"time"
+
+          	"github.com/net2share/vaydns/dns"
+          	"github.com/net2share/vaydns/turbotunnel"
+          	"github.com/xtaci/kcp-go/v5"
+          )
+
+          // NISA-DIAG: instrumentasi saja. Tidak mengubah SetNoDelay, SetWindowSize, antrean, atau alur paket.
+          // Matikan dengan env NISA_DIAG=0. Dump ring buffer tiba-per-query: kill -USR1 <pid> -> /tmp/nexus-ring.log
+
+          const (
+          	diagInterval = 5 * time.Second
+          	diagRingSize = 4096
+          	diagDumpFile = "/tmp/nexus-ring.log"
+          )
+
+          var (
+          	diagDropCh  uint64 // channel record ke sendLoop penuh (recvLoop membuang respons)
+          	diagResp    uint64 // respons terkirim
+          	diagRespDat uint64 // respons yang membawa data downstream
+          	diagRespEmp uint64 // respons kosong (tidak ada data menunggu)
+          	diagTT      atomic.Pointer[turbotunnel.QueuePacketConn]
+          )
+
+          type diagArrival struct {
+          	t       int64 // unix nano
+          	src     net.Addr
+          	qtype   uint16
+          	nameLen uint16
+          	payload uint16
+          }
+
+          type diagState struct {
+          	mu       sync.Mutex
+          	ring     [diagRingSize]diagArrival
+          	pos      int
+          	filled   bool
+          	last     int64
+          	q        uint64
+          	gaps     [5]uint64 // <10ms, <50ms, <200ms, <1s, >=1s
+          	maxGap   int64
+          	src      map[[4]byte]uint32
+          	sessions map[*kcp.UDPSession]struct{}
+          }
+
+          var diag = &diagState{
+          	src:      make(map[[4]byte]uint32),
+          	sessions: make(map[*kcp.UDPSession]struct{}),
+          }
+
+          func diagEnabled() bool { return os.Getenv("NISA_DIAG") != "0" }
+
+          func diagLogf(format string, a ...interface{}) {
+          	fmt.Fprintf(os.Stderr, "%s NISA-DIAG %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, a...))
+          }
+
+          // nisaDiagArrive dicatat dari recvLoop untuk setiap query DNS yang berhasil di-parse.
+          func nisaDiagArrive(addr net.Addr, q *dns.Message, payloadLen int) {
+          	if !diagEnabled() {
+          		return
+          	}
+          	now := time.Now().UnixNano()
+          	var qt, nl uint16
+          	if len(q.Question) > 0 {
+          		qt = q.Question[0].Type
+          		nl = uint16(len(q.Question[0].Name.String()))
+          	}
+          	pl := payloadLen
+          	if pl > 0xFFFF {
+          		pl = 0xFFFF
+          	}
+          	var key [4]byte
+          	if ua, ok := addr.(*net.UDPAddr); ok {
+          		if ip4 := ua.IP.To4(); ip4 != nil {
+          			copy(key[:], ip4)
+          		}
+          	}
+          	d := diag
+          	d.mu.Lock()
+          	d.ring[d.pos] = diagArrival{t: now, src: addr, qtype: qt, nameLen: nl, payload: uint16(pl)}
+          	d.pos++
+          	if d.pos == diagRingSize {
+          		d.pos = 0
+          		d.filled = true
+          	}
+          	if d.last != 0 {
+          		g := now - d.last
+          		switch {
+          		case g < int64(10*time.Millisecond):
+          			d.gaps[0]++
+          		case g < int64(50*time.Millisecond):
+          			d.gaps[1]++
+          		case g < int64(200*time.Millisecond):
+          			d.gaps[2]++
+          		case g < int64(time.Second):
+          			d.gaps[3]++
+          		default:
+          			d.gaps[4]++
+          		}
+          		if g > d.maxGap {
+          			d.maxGap = g
+          		}
+          	}
+          	d.last = now
+          	d.q++
+          	d.src[key]++
+          	d.mu.Unlock()
+          }
+
+          // nisaDiagResp dicatat dari sendLoop sebelum respons dienkode.
+          func nisaDiagResp(payloadLen int) {
+          	atomic.AddUint64(&diagResp, 1)
+          	if payloadLen > 0 {
+          		atomic.AddUint64(&diagRespDat, 1)
+          	} else {
+          		atomic.AddUint64(&diagRespEmp, 1)
+          	}
+          }
+
+          func nisaSessionOpen(c *kcp.UDPSession) {
+          	diag.mu.Lock()
+          	diag.sessions[c] = struct{}{}
+          	diag.mu.Unlock()
+          }
+
+          func nisaSessionClose(c *kcp.UDPSession) {
+          	diag.mu.Lock()
+          	delete(diag.sessions, c)
+          	diag.mu.Unlock()
+          }
+
+          func diagDump() {
+          	d := diag
+          	d.mu.Lock()
+          	n := d.pos
+          	start := 0
+          	if d.filled {
+          		n = diagRingSize
+          		start = d.pos
+          	}
+          	rows := make([]diagArrival, 0, n)
+          	for i := 0; i < n; i++ {
+          		rows = append(rows, d.ring[(start+i)%diagRingSize])
+          	}
+          	d.mu.Unlock()
+          	f, err := os.Create(diagDumpFile)
+          	if err != nil {
+          		diagLogf("dump gagal: %v", err)
+          		return
+          	}
+          	defer f.Close()
+          	fmt.Fprintln(f, "# rel_ms gap_ms src qtype namelen payload")
+          	var t0, prev int64
+          	for i, r := range rows {
+          		if i == 0 {
+          			t0, prev = r.t, r.t
+          		}
+          		fmt.Fprintf(f, "%.1f %.1f %v %d %d %d\n", float64(r.t-t0)/1e6, float64(r.t-prev)/1e6, r.src, r.qtype, r.nameLen, r.payload)
+          		prev = r.t
+          	}
+          	diagLogf("ring buffer %d query ditulis ke %s", len(rows), diagDumpFile)
+          }
+
+          func init() {
+          	if !diagEnabled() {
+          		return
+          	}
+          	go diagLoop()
+          }
+
+          func diagLoop() {
+          	usr1 := make(chan os.Signal, 1)
+          	signal.Notify(usr1, syscall.SIGUSR1)
+          	tick := time.NewTicker(diagInterval)
+          	defer tick.Stop()
+
+          	var prevSnmp kcp.Snmp
+          	var prevCh, prevResp, prevDat, prevEmp, prevIn, prevOut, prevStash uint64
+          	for {
+          		select {
+          		case <-usr1:
+          			diagDump()
+          		case <-tick.C:
+          			diagReport(&prevSnmp, &prevCh, &prevResp, &prevDat, &prevEmp, &prevIn, &prevOut, &prevStash)
+          		}
+          	}
+          }
+
+          func diagReport(prevSnmp *kcp.Snmp, prevCh, prevResp, prevDat, prevEmp, prevIn, prevOut, prevStash *uint64) {
+          	d := diag
+          	d.mu.Lock()
+          	q, gaps, maxGap, src := d.q, d.gaps, d.maxGap, d.src
+          	d.q, d.gaps, d.maxGap = 0, [5]uint64{}, 0
+          	d.src = make(map[[4]byte]uint32)
+          	sess := make([]*kcp.UDPSession, 0, len(d.sessions))
+          	for s := range d.sessions {
+          		sess = append(sess, s)
+          	}
+          	d.mu.Unlock()
+
+          	cur := *kcp.DefaultSnmp.Copy()
+          	ch := atomic.LoadUint64(&diagDropCh)
+          	resp := atomic.LoadUint64(&diagResp)
+          	dat := atomic.LoadUint64(&diagRespDat)
+          	emp := atomic.LoadUint64(&diagRespEmp)
+          	dIn := atomic.LoadUint64(&turbotunnel.DiagDropIn)
+          	dOut := atomic.LoadUint64(&turbotunnel.DiagDropOut)
+          	dSt := atomic.LoadUint64(&turbotunnel.DiagDropStash)
+
+          	if q == 0 && len(sess) == 0 && cur.OutSegs == prevSnmp.OutSegs {
+          		return // idle: tidak ada yang dicatat
+          	}
+
+          	recvQ := -1
+          	if tt := diagTT.Load(); tt != nil {
+          		recvQ = tt.RecvQueueLen()
+          	}
+          	secs := diagInterval.Seconds()
+          	diagLogf("dns | q=%d (%.0f/s) resp=%d data=%d kosong=%d | drop: ch=%d masuk=%d keluar=%d stash=%d | recvQ=%d",
+          		q, float64(q)/secs, resp-*prevResp, dat-*prevDat, emp-*prevEmp,
+          		ch-*prevCh, dIn-*prevIn, dOut-*prevOut, dSt-*prevStash, recvQ)
+          	diagLogf("tiba | jeda antar query: <10ms=%d <50ms=%d <200ms=%d <1s=%d >=1s=%d | maks=%dms",
+          		gaps[0], gaps[1], gaps[2], gaps[3], gaps[4], maxGap/int64(time.Millisecond))
+
+          	type kv struct {
+          		k [4]byte
+          		v uint32
+          	}
+          	top := make([]kv, 0, len(src))
+          	for k, v := range src {
+          		top = append(top, kv{k, v})
+          	}
+          	sort.Slice(top, func(i, j int) bool { return top[i].v > top[j].v })
+          	if len(top) > 4 {
+          		top = top[:4]
+          	}
+          	line := ""
+          	for _, e := range top {
+          		line += fmt.Sprintf(" %d.%d.%d.%d=%d", e.k[0], e.k[1], e.k[2], e.k[3], e.v)
+          	}
+          	if line != "" {
+          		diagLogf("sumber query (5 dtk):%s", line)
+          	}
+
+          	diagLogf("kcp | masuk=+%d keluar=+%d retrans=+%d fast=+%d early=+%d lost=+%d repeat=+%d | sndQ=%d sndBuf=%d rcvQ=%d | kcpInErr=+%d",
+          		cur.InSegs-prevSnmp.InSegs, cur.OutSegs-prevSnmp.OutSegs,
+          		cur.RetransSegs-prevSnmp.RetransSegs, cur.FastRetransSegs-prevSnmp.FastRetransSegs,
+          		cur.EarlyRetransSegs-prevSnmp.EarlyRetransSegs, cur.LostSegs-prevSnmp.LostSegs,
+          		cur.RepeatSegs-prevSnmp.RepeatSegs,
+          		cur.RingBufferSndQueue, cur.RingBufferSndBuffer, cur.RingBufferRcvQueue,
+          		cur.KCPInErrors-prevSnmp.KCPInErrors)
+          	for _, s := range sess {
+          		diagLogf("sesi %08x | rto=%dms srtt=%dms rttvar=%dms", s.GetConv(), s.GetRTO(), s.GetSRTT(), s.GetSRTTVar())
+          	}
+
+          	*prevSnmp = cur
+          	*prevCh, *prevResp, *prevDat, *prevEmp, *prevIn, *prevOut, *prevStash = ch, resp, dat, emp, dIn, dOut, dSt
+          }
+          GO_SRV
+          cat > /tmp/nisa-diag/apply.py <<'PY_APPLY'
+          import pathlib, sys
+          root = pathlib.Path(sys.argv[1])        # direktori vaydns
+          src = pathlib.Path(sys.argv[2])         # direktori berisi file diag
+
+          def sub(path, old, new, label):
+              p = root / path
+              s = p.read_text()
+              n = s.count(old)
+              assert n == 1, f"{label}: anchor muncul {n}x di {path}, harus 1"
+              p.write_text(s.replace(old, new))
+              print("ok:", label)
+
+          # ---- turbotunnel: hitung drop, perilaku tidak berubah ----
+          (root / "turbotunnel/nisa_diag.go").write_text((src / "turbotunnel_nisa_diag.go").read_text())
+          q = "turbotunnel/queuepacketconn.go"
+          sub(q, "\t\t// Drop the incoming packet if the receive queue is full.\n",
+                 "\t\t// Drop the incoming packet if the receive queue is full.\n\t\tatomic.AddUint64(&DiagDropIn, 1)\n", "drop masuk")
+          sub(q, "\t\t\t// Drop the outgoing packet if the send queue is full.\n",
+                 "\t\t\t// Drop the outgoing packet if the send queue is full.\n\t\t\tatomic.AddUint64(&DiagDropOut, 1)\n", "drop keluar")
+          sub(q, "\treturn c.remotes.Stash(addr, p)\n",
+                 "\tok := c.remotes.Stash(addr, p)\n\tif !ok {\n\t\tatomic.AddUint64(&DiagDropStash, 1)\n\t}\n\treturn ok\n", "drop stash")
+
+          # ---- server ----
+          (root / "vaydns-server/nisa_diag.go").write_text((src / "nisa_diag.go").read_text())
+          m = "vaydns-server/main.go"
+          sub(m, "\t\tresp, payload := responseFor(&query, domain)\n",
+                 "\t\tresp, payload := responseFor(&query, domain)\n\t\tnisaDiagArrive(addr, &query, len(payload))\n", "catat tiba per query")
+          sub(m, "\t\t\tcase ch <- &record{resp, addr, clientID}:\n\t\t\tdefault:\n",
+                 "\t\t\tcase ch <- &record{resp, addr, clientID}:\n\t\t\tdefault:\n\t\t\t\tatomic.AddUint64(&diagDropCh, 1)\n", "drop channel record")
+          sub(m, "\t\t\tif err := encodeResponsePayload(rec, payload.Bytes(), domain); err != nil {\n",
+                 "\t\t\tnisaDiagResp(payload.Len())\n\t\t\tif err := encodeResponsePayload(rec, payload.Bytes(), domain); err != nil {\n", "hitung respons")
+          sub(m, "\tln, err := kcp.ServeConn(nil, 0, 0, ttConn)\n",
+                 "\tdiagTT.Store(ttConn)\n\tln, err := kcp.ServeConn(nil, 0, 0, ttConn)\n", "pegang ttConn")
+          sub(m, '\t\tlog.Infof("session %08x ready", conn.GetConv())\n',
+                 '\t\tlog.Infof("session %08x ready", conn.GetConv())\n\t\tnisaSessionOpen(conn)\n', "sesi buka")
+          sub(m, '\t\t\t\tlog.Debugf("session %08x closed", conn.GetConv())\n',
+                 '\t\t\t\tlog.Debugf("session %08x closed", conn.GetConv())\n\t\t\t\tnisaSessionClose(conn)\n', "sesi tutup")
+          PY_APPLY
+          python3 /tmp/nisa-diag/apply.py . /tmp/nisa-diag
+          gofmt -l turbotunnel vaydns-server || true
+
       - name: Kompilasi arm64-v8a dan armeabi-v7a
         working-directory: vaydns
         env:
