@@ -1,451 +1,114 @@
-package com.v2ray.ang.util
+package com.v2ray.ang.ui.server
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import java.net.Inet4Address
-import java.io.File
-import kotlin.concurrent.thread
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.v2ray.ang.dto.entities.ProfileItem
+import com.v2ray.ang.ui.compose.FormDropdownField
+import com.v2ray.ang.ui.compose.FormTextField
 
 /**
- * Pengelola klien SlowDNS (libdnstt.so = vaydns-client).
- *
- * Klien membuka SOCKS/TCP lokal di 127.0.0.1:SLOW_DNS_LOCAL_PORT; Xray dan helper SSH
- * menyambung ke port itu (lihat CoreOutboundBuilder dan SshManager).
- *
- * Mode wire:
- *  - native VayDNS  (USE_DNSTT_COMPAT = false): -clientid-size NATIVE_CLIENT_ID_SIZE, overhead kecil.
- *  - dnstt compat   (USE_DNSTT_COMPAT = true) : -dnstt-compat, overhead lebih besar.
- * Server HARUS memakai mode dan clientid-size yang sama, kalau tidak jabat tangan gagal total.
+ * Semua tipe record yang didukung klien dnstt (libdnstt.so). "Otomatis" = langsung memakai tipe server Nexus (tanpa probe).
+ * Tipe di sini HARUS sama dengan tipe yang dilayani server SlowDNS.
  */
-object SlowDnsManager {
-    /** Port lokal tempat klien dnstt mendengarkan. */
-    const val SLOW_DNS_LOCAL_PORT = 10899
+val SLOWDNS_TYPE_OPTIONS = listOf("Otomatis", "TXT", "NULL", "CNAME", "MX", "NS", "SRV", "A", "AAAA", "CAA")
 
-    /**
-     * true = format dnstt klasik (-dnstt-compat), cocok dengan server dnstt-server di produksi
-     * (dnstt-server-null di port 5300). false = format native VayDNS (server: tanpa
-     * -dnstt-compat, -clientid-size 2); jangan diaktifkan sebelum server diganti.
-     */
-    const val USE_DNSTT_COMPAT = true
+/** Status form SlowDNS yang dipakai bersama oleh profil Trojan, VMess, dan VLESS. */
+class SlowDnsFormState(
+    enabled: Boolean,
+    type: String,
+    domain: String,
+    pubkey: String,
+    doh: String,
+) {
+    var enabled by mutableStateOf(enabled)
+    var type by mutableStateOf(type)
+    var domain by mutableStateOf(domain)
+    var pubkey by mutableStateOf(pubkey)
+    var doh by mutableStateOf(doh)
 
-    /** Harus sama dengan -clientid-size di server. */
-    const val NATIVE_CLIENT_ID_SIZE = 2
+    /** Kalau SlowDNS aktif, NS Domain dan Public Key wajib diisi. */
+    fun isValid(): Boolean = !enabled || (domain.isNotBlank() && pubkey.isNotBlank())
 
-    private const val DEFAULT_DOH = "https://1.1.1.1/dns-query"
-
-    /** Batas tunggu balasan per query UDP (bawaan klien 500ms; balasan yang telat dibuang). */
-    private const val UDP_TIMEOUT = "2s"
-
-    /**
-     * Jeda ulang pembuatan sesi setelah jabat tangan gagal. Bawaan klien 1s lalu berlipat dua sampai 30s,
-     * ditambah 15s tunggu jabat tangan per percobaan: beberapa kegagalan berturut-turut = mati sekitar 2 menit.
-     */
-    private const val RECONNECT_MIN = "500ms"
-    private const val RECONNECT_MAX = "4s"
-    private const val MAX_QNAME = 253
-    private const val NATIVE_OVERHEAD = 45
-    private const val COMPAT_OVERHEAD = 64
-    private const val PUBKEY_FILE = "slowdns_server.pub"
-
-    /** Langkah -max-qname-len otomatis (selain default 0 dan lantai domain). */
-    private val QNAME_CANDIDATES = listOf(80, 70)
-
-    // Jabat tangan timeout berulang dalam jendela ini memicu turun satu langkah qname.
-    private const val TIMEOUT_WINDOW_MS = 45_000L
-    private const val TIMEOUTS_BEFORE_STEP = 3
-
-    private val tooSmall = Regex("(?i)too small \\(minimum")
-    private val timeoutWords = Regex("(?i)(handshake|timed? ?out|timeout)")
-
-    private class Params(
-        val context: Context,
-        val domain: String,
-        val pubkey: String,
-        val doh: String,
-        val recordType: String,
-    ) {
-        fun sameAs(o: Params) =
-            domain == o.domain && pubkey == o.pubkey && doh == o.doh && recordType == o.recordType
+    /** Tulis isi form ke profil sebelum disimpan. */
+    fun applyTo(c: ProfileItem) {
+        c.slowDnsEnabled = enabled
+        c.slowDnsDomain = domain.trim()
+        c.slowDnsPubkey = pubkey.trim()
+        c.slowDnsDoh = doh.trim()
+        c.slowDnsType = type.trim().ifEmpty { null }
     }
 
-    private val lock = Any()
-    @Volatile private var process: Process? = null
-    private var params: Params? = null
-    private var currentQname = 0
-    // true kalau pengguna menetapkan qname=... di kolom DNS: tidak ada turun otomatis.
-    private var fixedQname = false
-    private var gen = 0
-
-    // Type "Otomatis": langsung memakai tipe server Nexus (PREFERRED_TYPE), tanpa probe.
-    private var autoMode = false
-    private var autoCandidates: List<String> = emptyList()
-    private var autoIndex = 0
-    private var currentType = ""
-    private val learnedType = HashMap<String, String>()
-    private const val AUTO_MAX_CANDIDATES = 4
-    private const val AUTO_TIMEOUT_WINDOW_MS = 90_000L
-
-    private fun isAutoType(t: String): Boolean {
-        val r = t.trim().lowercase()
-        return r.isEmpty() || r == "otomatis" || r == "auto"
-    }
-
-    // Disimpan di memori per jaringan: qname yang berhasil dan batas yang ditolak klien (MTU terlalu kecil).
-    private val learnedQname = HashMap<String, Int>()
-    private val rejectedQname = HashMap<String, Int>()
-
-    // ---------------------------------------------------------------- logika qname (murni, bisa di-test)
-
-    private fun cleanDomain(domain: String) = domain.trim().trimEnd('.')
-
-    /**
-     * Batas bawah -max-qname-len supaya klien masih punya MTU yang cukup.
-     * Native: domain + 45 + clientid (dns.nisavpn.biz.id, clientid 2 -> 65, clientid 1 -> 64).
-     * Compat: domain + 64.
-     */
-    fun qnameFloor(domain: String, compat: Boolean, clientIdSize: Int = NATIVE_CLIENT_ID_SIZE): Int {
-        val len = cleanDomain(domain).length
-        return if (compat) len + COMPAT_OVERHEAD else len + NATIVE_OVERHEAD + clientIdSize
-    }
-
-    /**
-     * Urutan nilai -max-qname-len yang dicoba, dari longgar ke ketat. 0 = bawaan klien (tanpa flag).
-     * Nilai di bawah lantai dibuang, lantainya sendiri jadi langkah terakhir.
-     * Domain yang terlalu panjang (lantai > 253) hanya punya langkah bawaan.
-     */
-    fun qnameSteps(domain: String, compat: Boolean, clientIdSize: Int = NATIVE_CLIENT_ID_SIZE): List<Int> {
-        val floor = qnameFloor(domain, compat, clientIdSize)
-        if (floor > MAX_QNAME) return listOf(0)
-        return listOf(0) + QNAME_CANDIDATES.filter { it > floor } + floor
-    }
-
-    /**
-     * Langkah berikutnya yang lebih ketat dari [current] (0 = bawaan) dan masih di atas [rejected]
-     * (nilai yang pernah ditolak klien; 0 = belum ada). Null kalau sudah tidak ada langkah lagi.
-     */
-    fun nextQname(steps: List<Int>, current: Int, rejected: Int): Int? {
-        val cur = if (current == 0) Int.MAX_VALUE else current
-        return steps.filter { it != 0 && it < cur && it > rejected }.maxOrNull()
-    }
-
-    // ---------------------------------------------------------------- siklus proses
-
-    fun isActive(): Boolean = try {
-        process?.isAlive == true
-    } catch (_: Exception) {
-        false
-    }
-
-    fun start(context: Context, domain: String, pubkey: String, doh: String = "", recordType: String = "") {
-        val p = Params(context.applicationContext, cleanDomain(domain), pubkey.trim(), doh.trim(), recordType.trim())
-        synchronized(lock) {
-            val old = params
-            if (isActive() && old != null && old.sameAs(p)) return
-            stopLocked()
-            if (p.domain.isEmpty() || p.pubkey.isEmpty()) {
-                TunnelLog.add("SlowDNS: domain atau public key kosong")
-                return
-            }
-            params = p
-            currentQname = learnedQname[key(p)] ?: 0
-            autoMode = isAutoType(p.recordType)
-            if (autoMode) startAutoLocked(p) else launchLocked(p)
-        }
-    }
-
-    /**
-     * Type "Otomatis": langsung jalankan klien dengan tipe server Nexus, tanpa probe dan tanpa fallback tipe.
-     */
-    private fun startAutoLocked(p: Params) {
-        // Otomatis = langsung pakai tipe yang dilayani server Nexus, tanpa probe dan tanpa pindah tipe.
-        // Probe sebelumnya menambah jeda beberapa detik dan fallback ke tipe lain hanya membuang waktu
-        // karena server tidak melayani tipe itu. Log sengaja tidak menyebut nama tipe.
-        autoCandidates = listOf(SlowDnsTypeProbe.PREFERRED_TYPE)
-        autoIndex = 0
-        currentType = autoCandidates[0]
-        launchLocked(p)
-    }
-
-    fun stop() {
-        synchronized(lock) { stopLocked() }
-    }
-
-    private fun stopLocked() {
-        gen++
-        try {
-            process?.destroy()
-        } catch (_: Exception) {
-        }
-        process = null
-        params = null
-    }
-
-    /** Maksimal resolver bergantian (alamat yang diisi + DNS operator). */
-    private const val POOL_MAX = 4
-
-    /**
-     * DNS operator dari jaringan aktif non-VPN (IPv4 publik saja). Hanya dari satu jaringan supaya
-     * DNS WiFi dan seluler tidak tercampur. Kosong kalau tidak terbaca.
-     */
-    @Suppress("DEPRECATION")
-    private fun operatorDns(context: Context): List<String> = try {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val nets = cm.allNetworks.mapNotNull { n ->
-            val caps = cm.getNetworkCapabilities(n) ?: return@mapNotNull null
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) return@mapNotNull null
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return@mapNotNull null
-            val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            Triple(n, validated, cm.getLinkProperties(n))
-        }
-        val best = nets.sortedByDescending { it.second }.firstOrNull { it.third?.dnsServers?.isNotEmpty() == true }
-        best?.third?.dnsServers.orEmpty()
-            .filterIsInstance<Inet4Address>()
-            .filter { !it.isSiteLocalAddress && !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isLinkLocalAddress }
-            .mapNotNull { it.hostAddress }
-            .distinct()
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    private fun networkKey(context: Context): String = try {
-        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        cm.activeNetwork?.toString() ?: "none"
-    } catch (_: Exception) {
-        "unknown"
-    }
-
-    private fun key(p: Params) = p.domain + "|" + networkKey(p.context)
-
-    private fun launchLocked(p: Params) {
-        launchedAt = System.currentTimeMillis()
-        val binary = File(p.context.applicationInfo.nativeLibraryDir, "libdnstt.so")
-        if (!binary.exists()) {
-            TunnelLog.add("SlowDNS: gagal, libdnstt.so tidak ditemukan")
-            params = null
-            return
-        }
-
-        val pubFile = File(p.context.filesDir, PUBKEY_FILE)
-        try {
-            val asPath = File(p.pubkey)
-            if (p.pubkey.startsWith("/") && asPath.isFile) {
-                asPath.copyTo(pubFile, overwrite = true)
-            } else {
-                pubFile.writeText(p.pubkey + "\n")
-            }
-        } catch (e: Exception) {
-            TunnelLog.add("SlowDNS: gagal menulis public key: ${e.message}")
-            params = null
-            return
-        }
-
-        val cmd = mutableListOf(binary.absolutePath)
-        fixedQname = false
-        var qnameOverride: Int? = null
-        when {
-            p.doh.isEmpty() -> cmd += listOf("-doh", DEFAULT_DOH)
-            p.doh.startsWith("http", ignoreCase = true) -> cmd += listOf("-doh", p.doh)
-            p.doh.startsWith("tls://", ignoreCase = true) -> cmd += listOf("-dot", p.doh.substring(6))
-            else -> {
-                // Mode UDP: "alamat[:port]" boleh diikuti "|rps=..,workers=..,timeout=..,shared=1" (lihat SlowDnsUdpOptions).
-                val udp = SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT)
-                udp.warnings.forEach { TunnelLog.add("SlowDNS: $it") }
-                var resolvers = SlowDnsUdpOptions.resolverList(udp.address)
-                // Satu alamat saja + pool aktif: tambahkan DNS operator supaya query bergantian antar resolver.
-                if (resolvers.size == 1 && udp.pool) {
-                    val extra = operatorDns(p.context).map { "$it:53" }.filter { it !in resolvers }
-                    resolvers = (resolvers + extra).take(POOL_MAX)
-                }
-                if (resolvers.isEmpty()) {
-                    TunnelLog.add("SlowDNS: alamat resolver kosong sebelum '|', pakai DoH bawaan")
-                    cmd += listOf("-doh", DEFAULT_DOH)
-                } else {
-                    cmd += listOf("-udp", resolvers.joinToString(","))
-                    cmd += udp.flags
-                    qnameOverride = udp.qname
-                    TunnelLog.add("SlowDNS UDP: ${resolvers.size} resolver bergantian (${resolvers.joinToString(" ")}) ${udp.summary}")
-                }
-            }
-        }
-        cmd += listOf("-domain", p.domain, "-pubkey-file", pubFile.absolutePath)
-        cmd += listOf("-listen", "127.0.0.1:$SLOW_DNS_LOCAL_PORT")
-        cmd += listOf("-reconnect-min", RECONNECT_MIN, "-reconnect-max", RECONNECT_MAX)
-        if (USE_DNSTT_COMPAT) cmd += "-dnstt-compat" else cmd += listOf("-clientid-size", NATIVE_CLIENT_ID_SIZE.toString())
-        val rt = if (autoMode) currentType else p.recordType.trim().lowercase()
-        if (rt.isNotEmpty() && !isAutoType(rt)) cmd += listOf("-record-type", rt)
-        val floor = qnameFloor(p.domain, USE_DNSTT_COMPAT, NATIVE_CLIENT_ID_SIZE)
-        if (qnameOverride != null) {
-            val q = qnameOverride.coerceIn(floor.coerceAtMost(MAX_QNAME), MAX_QNAME)
-            if (q != qnameOverride) TunnelLog.add("SlowDNS: qname $qnameOverride di-clamp ke $q (lantai $floor)")
-            fixedQname = true
-            currentQname = q
-        }
-        if (currentQname > 0) cmd += listOf("-max-qname-len", currentQname.toString())
-
-        TunnelLog.detail(
-            "SlowDNS: ${p.domain} mode=${if (USE_DNSTT_COMPAT) "compat" else "native"} " +
-                "qname=${if (currentQname == 0) "default" else currentQname.toString()} lantai=$floor"
+    companion object {
+        fun from(c: ProfileItem) = SlowDnsFormState(
+            enabled = c.slowDnsEnabled,
+            type = c.slowDnsType?.takeIf { it.isNotBlank() } ?: "Otomatis",
+            domain = c.slowDnsDomain ?: "",
+            pubkey = c.slowDnsPubkey ?: "",
+            doh = c.slowDnsDoh ?: "",
         )
 
-        try {
-            val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-            // libdnstt dibangun GOOS=linux, jadi Go tidak tahu folder CA Android -> DoH gagal "x509: unknown authority".
-            // Tunjukkan folder CA sistem Android (Android 14+ di /apex, versi lama di /system; yang tidak ada diabaikan).
-            pb.environment()["SSL_CERT_DIR"] =
-                "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
-            val pr = pb.start()
-            process = pr
-            val myGen = gen
-            thread(isDaemon = true, name = "nisa-slowdns-out") { watch(pr, myGen, p) }
-        } catch (e: Exception) {
-            TunnelLog.add("SlowDNS: gagal menjalankan klien: ${e.message}")
-            process = null
-            params = null
-        }
-    }
-
-    // Baris dnstt yang hanya bising: tiap stream (tiap koneksi aplikasi) mencetak "stream ... ready/closed".
-    private val dnsttStreamNoise = Regex("""msg="stream \S+ (ready|closed|end|done)""")
-    private val dnsttFields = Regex("""level=(\w+) msg="(.*)"\s*$""")
-    private val dnsttUnreachable = Regex("(?i)network is unreachable")
-    @Volatile private var lastUnreachableLog = 0L
-
-    /**
-     * Rapikan satu baris keluaran dnstt untuk tab LOG: buang baris stream, buang cap waktu bawaan dnstt
-     * (log sudah punya jam sendiri) dan awalan level info; error jaringan yang berulang tiap detik
-     * ("network is unreachable") dicatat paling sering sekali per 15 detik. Null = jangan dicatat.
-     */
-    private fun tidyDnsttLine(line: String): String? {
-        if (dnsttStreamNoise.containsMatchIn(line)) return null
-        if (dnsttUnreachable.containsMatchIn(line)) {
-            val now = System.currentTimeMillis()
-            if (now - lastUnreachableLog < 15_000L) return null
-            lastUnreachableLog = now
-            return "jaringan HP tidak terjangkau (sendto: network is unreachable), menunggu jaringan kembali"
-        }
-        val m = dnsttFields.find(line) ?: return line
-        val level = m.groupValues[1]
-        val msg = m.groupValues[2]
-        return if (level == "info") msg else "$level: $msg"
-    }
-
-    /** Baca keluaran klien: teruskan ke log, kenali penolakan MTU dan timeout jabat tangan berulang. */
-    private fun watch(pr: Process, myGen: Int, p: Params) {
-        val startedAt = System.currentTimeMillis()
-        var timeouts = 0
-        try {
-            pr.inputStream.bufferedReader().forEachLine { line ->
-                tidyDnsttLine(line)?.let { TunnelLog.essential("dnstt: $it") }
-                if (tooSmall.containsMatchIn(line)) {
-                    onTooSmall(myGen, p)
-                } else if (timeoutWords.containsMatchIn(line) &&
-                    System.currentTimeMillis() - startedAt < (if (autoMode) AUTO_TIMEOUT_WINDOW_MS else TIMEOUT_WINDOW_MS)
-                ) {
-                    timeouts++
-                    if (timeouts >= TIMEOUTS_BEFORE_STEP) {
-                        timeouts = 0
-                        stepDown(myGen, p)
-                    }
-                }
+        val Saver = listSaver<SlowDnsFormState, Any>(
+            save = { listOf(it.enabled, it.type, it.domain, it.pubkey, it.doh) },
+            restore = {
+                SlowDnsFormState(
+                    enabled = it[0] as Boolean,
+                    type = it[1] as String,
+                    domain = it[2] as String,
+                    pubkey = it[3] as String,
+                    doh = it[4] as String,
+                )
             }
-        } catch (_: Exception) {
-        }
+        )
     }
+}
 
-    /** Klien menolak qname sekarang (MTU terlalu kecil): ingat batasnya dan kembali ke bawaan. */
-    private fun onTooSmall(myGen: Int, p: Params) {
-        synchronized(lock) {
-            if (myGen != gen) return
-            if (fixedQname) {
-                TunnelLog.add("SlowDNS: qname $currentQname ditolak klien (MTU terlalu kecil); naikkan qname atau hapus opsinya")
-                return
-            }
-            val k = key(p)
-            rejectedQname[k] = currentQname
-            learnedQname.remove(k)
-            TunnelLog.add("SlowDNS: qname $currentQname ditolak klien (MTU terlalu kecil), kembali ke bawaan")
-            relaunchLocked(p, 0)
-        }
+@Composable
+fun rememberSlowDnsFormState(initial: ProfileItem): SlowDnsFormState =
+    rememberSaveable(saver = SlowDnsFormState.Saver) { SlowDnsFormState.from(initial) }
+
+/** Form SlowDNS satu halaman (sama seperti di profil SSH): centang, Type, NS Domain, Public Key, DNS. */
+@Composable
+fun SlowDnsFields(state: SlowDnsFormState) {
+    Row(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Checkbox(checked = state.enabled, onCheckedChange = { state.enabled = it })
+        Text("Aktifkan SlowDNS (DNSTT)")
     }
-
-    private fun stepDown(myGen: Int, p: Params) {
-        synchronized(lock) {
-            if (myGen != gen) return
-            if (autoMode && autoIndex + 1 < autoCandidates.size) {
-                // Type Otomatis: tipe ini tidak berhasil jabat tangan, coba tipe berikutnya.
-                autoIndex++
-                currentType = autoCandidates[autoIndex]
-                learnedType[key(p)] = currentType
-                TunnelLog.add("SlowDNS Otomatis: jabat tangan gagal, coba lagi")
-                relaunchLocked(p, currentQname)
-                return
-            }
-            if (fixedQname) return
-            val k = key(p)
-            val steps = qnameSteps(p.domain, USE_DNSTT_COMPAT, NATIVE_CLIENT_ID_SIZE)
-            val next = nextQname(steps, currentQname, rejectedQname[k] ?: 0) ?: run {
-                if (autoMode) {
-                    learnedType.remove(k)
-                    TunnelLog.add("SlowDNS Otomatis: semua percobaan sudah dilakukan, jabat tangan tetap gagal; cek konfigurasi server")
-                }
-                return
-            }
-            learnedQname[k] = next
-            if (autoMode && autoCandidates.isNotEmpty()) {
-                autoIndex = 0
-                currentType = autoCandidates[0]
-            }
-            TunnelLog.add("SlowDNS: jabat tangan timeout berulang, coba -max-qname-len $next")
-            relaunchLocked(p, next)
-        }
-    }
-
-    @Volatile private var lastWatchdogRestart = 0L
-    @Volatile private var launchedAt = 0L
-
-    /**
-     * Watchdog: dipanggil AutoPing saat ping gagal berturut-turut. Memulai ulang proses dnstt dengan
-     * qname/tipe yang sama; proses baru memakai port sumber UDP baru, jadi pemetaan NAT yang basi terlepas.
-     * Jeda minimal 60 detik antar restart supaya tidak berputar-putar.
-     */
-    fun restartStale(): Boolean {
-        synchronized(lock) {
-            val p = params ?: return false
-            if (!isActive()) return false
-            val now = System.currentTimeMillis()
-            // Masa tenggang: jabat tangan Noise dan login SSH lewat tunnel DNS butuh belasan detik; ping yang
-            // gagal di masa itu belum berarti tunnel macet, jadi jangan dimulai ulang.
-            if (now - launchedAt < 60_000L) return false
-            if (now - lastWatchdogRestart < 60_000L) return false
-            lastWatchdogRestart = now
-            TunnelLog.add("SlowDNS: ping gagal berulang, dnstt dimulai ulang (port sumber baru)")
-            relaunchLocked(p, currentQname)
-            return true
-        }
-    }
-
-    /** Mulai ulang dnstt tanpa masa tenggang (dipakai pemulihan mode pesawat: socket UDP lama sudah mati). */
-    fun forceRestart(): Boolean {
-        synchronized(lock) {
-            val p = params ?: return false
-            if (!isActive()) return false
-            lastWatchdogRestart = System.currentTimeMillis()
-            TunnelLog.add("SlowDNS: dnstt dimulai ulang setelah mode pesawat")
-            relaunchLocked(p, currentQname)
-            return true
-        }
-    }
-
-    private fun relaunchLocked(p: Params, qname: Int) {
-        gen++
-        try {
-            process?.destroy()
-        } catch (_: Exception) {
-        }
-        process = null
-        currentQname = qname
-        params = p
-        launchLocked(p)
+    if (state.enabled) {
+        FormDropdownField(
+            "Type",
+            state.type,
+            SLOWDNS_TYPE_OPTIONS,
+            { state.type = it },
+            supportingText = "Otomatis: langsung terhubung sesuai server. Manual: harus sama dengan server"
+        )
+        FormTextField(
+            label = "NS Domain (contoh: ns.domain.com)",
+            value = state.domain,
+            onValueChange = { state.domain = it }
+        )
+        FormTextField(
+            label = "Public Key Server",
+            value = state.pubkey,
+            onValueChange = { state.pubkey = it }
+        )
+        FormTextField(
+            label = "DNS (kosong = DNS operator; host:port UDP; https:// untuk DoH)",
+            value = state.doh,
+            onValueChange = { state.doh = it }
+        )
     }
 }
