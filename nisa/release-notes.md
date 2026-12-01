@@ -1,3 +1,11 @@
+# 2.4.46
+
+- Type Otomatis kini langsung tersambung tanpa tahap uji tipe, jadi koneksi lebih cepat naik dan tidak
+  berpindah-pindah tipe saat jabat tangan lambat. Tab Log tidak lagi menampilkan baris uji tipe.
+- Auto ping: interval bawaan kini 1 detik dan bisa diatur sampai 1 detik (sebelumnya 30 detik, minimal 5 detik).
+- Pilihan Type di form SlowDNS dirapikan.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.45
 
 - Type Otomatis kini langsung tersambung tanpa tahap uji tipe, jadi koneksi lebih cepat naik dan tidak
