@@ -23,7 +23,7 @@ object AutoPing {
     const val KEY_INTERVAL = "pref_nisa_ping_interval"
     // Bawaan seperti HTTP Custom: www.google.com, balasan 204. Tujuan lain (mis. dns.google) membalas 200.
     private const val DEFAULT_URL = "http://www.google.com/generate_204"
-    private const val DEFAULT_INTERVAL = 30
+    private const val DEFAULT_INTERVAL = 1
 
     @Volatile
     private var generation = 0
@@ -106,7 +106,7 @@ object AutoPing {
             .let { if (it.contains("gstatic", true)) DEFAULT_URL else it }
 
     private fun currentInterval(): Int =
-        (MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.toIntOrNull() ?: DEFAULT_INTERVAL).coerceIn(5, 3600)
+        (MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.toIntOrNull() ?: DEFAULT_INTERVAL).coerceIn(1, 3600)
 
     private fun hostOf(url: String): String = try { URL(url).host } catch (_: Exception) { url }
 
