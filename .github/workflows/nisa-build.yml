@@ -85,11 +85,30 @@ jobs:
           CGO_ENABLED: '0'
         run: |
           go mod tidy
-          go vet ./...
+          go mod vendor
+          # x/crypto/ssh: jendela terima per kanal konstanta 2 MiB. Jadikan variabel yang bisa dikecilkan lewat
+          # NISA_SSH_WINDOW_KB (diisi aplikasi hanya untuk profil SlowDNS); tanpa env nilainya tetap 2 MiB.
+          python3 - <<'PY'
+          p = 'vendor/golang.org/x/crypto/ssh/channel.go'
+          s = open(p).read()
+          old = "\t// We follow OpenSSH here.\n\tchannelWindowSize = 64 * channelMaxPacket\n"
+          assert s.count(old) == 1, 'channelWindowSize tidak ditemukan di channel.go'
+          open(p, 'w').write(s.replace(old, ''))
+          open('vendor/golang.org/x/crypto/ssh/nisa_window.go', 'w').write(
+              'package ssh\n\nimport (\n\t"os"\n\t"strconv"\n)\n\n'
+              'var channelWindowSize = func() uint32 {\n'
+              '\tn := uint32(64 * channelMaxPacket)\n'
+              '\tif v, err := strconv.Atoi(os.Getenv("NISA_SSH_WINDOW_KB")); err == nil && v >= 64 && v <= 2048 {\n'
+              '\t\tn = uint32(v) * 1024\n'
+              '\t}\n'
+              '\treturn n\n'
+              '}()\n')
+          PY
+          go vet -mod=vendor ./...
           J=../V2rayNG/app/src/main/jniLibs
           mkdir -p $J/arm64-v8a $J/armeabi-v7a
-          GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o $J/arm64-v8a/libsshsocks.so .
-          GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o $J/armeabi-v7a/libsshsocks.so .
+          GOOS=linux GOARCH=arm64 go build -mod=vendor -trimpath -ldflags="-s -w" -o $J/arm64-v8a/libsshsocks.so .
+          GOOS=linux GOARCH=arm GOARM=7 go build -mod=vendor -trimpath -ldflags="-s -w" -o $J/armeabi-v7a/libsshsocks.so .
           ls -la $J/*/libsshsocks.so
 
       - name: Ambil libv2ray.aar (versi sesuai submodule)
