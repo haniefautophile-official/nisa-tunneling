@@ -636,8 +636,10 @@ object CoreConfigManager {
     private fun configureLocalDns(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
         // NISA_SSH_DNS_V1: helper SSH hanya mendukung TCP (SOCKS5 CONNECT). DNS UDP dari HP harus
         // dijawab modul DNS core (DoH lewat TCP), jadi paksa jalur dns-out untuk profil SSH.
-        val isSshProfile = configContext.resolvedOutbounds.firstOrNull()
-            ?.entry?.profile?.configType == EConfigType.SSH
+        // SlowDNS (VMess/VLESS/Trojan lewat dnstt) juga jalur sempit: UDP/QUIC memboroskan kapasitas
+        // tunnel DNS, jadi diperlakukan sama seperti SSH.
+        val firstProfile = configContext.resolvedOutbounds.firstOrNull()?.entry?.profile
+        val isSshProfile = firstProfile?.configType == EConfigType.SSH || firstProfile?.slowDnsEnabled == true
         val localDnsOn = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
         if (!localDnsOn && !isSshProfile) {
             return
