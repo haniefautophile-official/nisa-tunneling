@@ -71,22 +71,14 @@ object AutoPing {
     fun verify() {
         val g = ++verifyGen
         thread(isDaemon = true, name = "nisa-verify") {
-            val t0 = System.currentTimeMillis()
             if (!pause(1500)) return@thread
             // Tunnel SlowDNS lambat (tiap permintaan butuh beberapa detik): beri percobaan dan jeda lebih longgar
-            val slow = SlowDnsManager.isActive()
-            val tries = if (slow) 6 else 4
-            val gap = if (slow) 6000L else 3000L
+            val tries = if (SlowDnsManager.isActive()) 6 else 4
+            val gap = if (SlowDnsManager.isActive()) 6000L else 3000L
             repeat(tries) { i ->
                 if (g != verifyGen) return@thread
                 if (ping(currentUrl())) {
-                    if (slow) {
-                        // NISA_WARMUP_V1: jalur SlowDNS baru "hangat" setelah beberapa saat; beri tahu pengguna kapan siap
-                        TunnelLog.add("Tersambung, menyiapkan jalur (tunggu sampai muncul Siap dipakai)")
-                        warmUp(g, t0)
-                    } else {
-                        TunnelLog.add("Tersambung")
-                    }
+                    TunnelLog.add("Tersambung")
                     return@thread
                 }
                 if (i < tries - 1 && !pause(gap)) return@thread
@@ -95,29 +87,6 @@ object AutoPing {
                 TunnelLog.add("Terhubung ke server, tapi internet tidak lewat tunnel (tes gagal $tries kali)")
             }
         }
-    }
-
-    // NISA_WARMUP_V1: SlowDNS tersambung belum berarti lancar. Pantau ping sampai WARMUP_NEED kali berturut-turut
-    // di bawah WARMUP_OK_MS, lalu catat "Siap dipakai" beserta lamanya. Satu ping per WARMUP_GAP_MS (tanpa tambahan beban).
-    private const val WARMUP_MAX_MS = 90_000L
-    private const val WARMUP_OK_MS = 1200L
-    private const val WARMUP_NEED = 5
-    private const val WARMUP_GAP_MS = 1500L
-
-    private fun warmUp(g: Int, t0: Long) {
-        var good = 0
-        while (g == verifyGen && System.currentTimeMillis() - t0 < WARMUP_MAX_MS) {
-            val s = System.nanoTime()
-            val ok = ping(currentUrl())
-            val ms = (System.nanoTime() - s) / 1_000_000
-            good = if (ok && ms < WARMUP_OK_MS) good + 1 else 0
-            if (good >= WARMUP_NEED) {
-                TunnelLog.add("Siap dipakai (jalur stabil setelah ${(System.currentTimeMillis() - t0) / 1000} detik)")
-                return
-            }
-            if (!pause(WARMUP_GAP_MS)) return
-        }
-        if (g == verifyGen) TunnelLog.add("Jalur belum stabil setelah ${WARMUP_MAX_MS / 1000} detik, jaringan atau resolver sedang lambat")
     }
 
     @Synchronized
