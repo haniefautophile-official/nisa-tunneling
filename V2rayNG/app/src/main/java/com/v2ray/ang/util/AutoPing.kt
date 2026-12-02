@@ -24,6 +24,8 @@ object AutoPing {
     // Bawaan seperti HTTP Custom: www.google.com, balasan 204. Tujuan lain (mis. dns.google) membalas 200.
     private const val DEFAULT_URL = "http://www.google.com/generate_204"
     private const val DEFAULT_INTERVAL = 1
+    // Interval ping senyap (hanya untuk pemicu mode pesawat) supaya tidak boros data/baterai
+    private const val SILENT_INTERVAL = 5
 
     @Volatile
     private var generation = 0
@@ -127,28 +129,30 @@ object AutoPing {
         var lastInterval = -1
         if (!pause(2000)) return
         while (gen == generation) {
-            if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false)) {
+            // Mode pesawat otomatis butuh ping walau Auto ping dimatikan (diam-diam, tanpa log OK)
+            val pingOn = MmkvManager.decodeSettingsBool(KEY_ENABLED, false)
+            if (!pingOn && !AirplaneRecovery.isEnabled()) {
                 wasEnabled = false
                 if (!pause(3000)) return
                 continue
             }
             val url = currentUrl()
-            val interval = currentInterval()
+            val interval = if (pingOn) currentInterval() else maxOf(currentInterval(), SILENT_INTERVAL)
             if (!wasEnabled || url != lastUrl || interval != lastInterval) {
-                TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval}s")
+                if (pingOn) TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval}s")
                 wasEnabled = true
                 lastUrl = url
                 lastInterval = interval
                 fails = 0
             }
-            if (ping(url)) {
+            if (ping(url, quiet = !pingOn)) {
                 fails = 0
                 dnsRestarted = false
                 AirplaneRecovery.onHealthy()
             } else {
                 fails++
             }
-            if (fails == 3) TunnelLog.add("Ping gagal 3 kali berturut-turut, koneksi mungkin terputus")
+            if (fails == 3 && pingOn) TunnelLog.add("Ping gagal 3 kali berturut-turut, koneksi mungkin terputus")
             // Selama pemulihan mode pesawat berjalan, restart dnstt diatur oleh AirplaneRecovery
             if (fails >= 3 && !AirplaneRecovery.isBusy()) {
                 if (SlowDnsManager.restartStale()) {
@@ -168,7 +172,7 @@ object AutoPing {
             while (waited < interval && gen == generation) {
                 if (!pause(1000)) return
                 waited++
-                if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false) || currentUrl() != url) break
+                if (MmkvManager.decodeSettingsBool(KEY_ENABLED, false) != pingOn || currentUrl() != url) break
             }
         }
     }
@@ -185,7 +189,7 @@ object AutoPing {
     }
 
     /** GET lewat SOCKS5 lokal Xray (mendukung tanpa auth dan user/pass). */
-    private fun ping(rawUrl: String): Boolean {
+    private fun ping(rawUrl: String, quiet: Boolean = false): Boolean {
         var socks: Socket? = null
         // Lewat SlowDNS: TLS butuh banyak bolak-balik (tiap kali beberapa detik), jadi ping memakai HTTP biasa
         // dan batas baca diperpanjang. Balasan 301/302 dari http://dns.google tetap dihitung berhasil.
@@ -257,17 +261,17 @@ object AutoPing {
             conn.getOutputStream().flush()
             val status = conn.getInputStream().bufferedReader().readLine().orEmpty()
             if (!status.startsWith("HTTP/")) {
-                TunnelLog.add("Ping gagal (tunnel tidak membalas)")
+                if (!quiet) TunnelLog.add("Ping gagal (tunnel tidak membalas)")
                 return false
             }
             val ms = (System.nanoTime() - t0) / 1_000_000
             val code = status.split(" ").getOrNull(1) ?: "?"
             val ok = (code.toIntOrNull() ?: 0) in 200..399
             // Format seperti HTTP Custom: "Ping 204 OK (55ms)"
-            TunnelLog.add(if (ok) "Ping $code OK (${ms}ms)" else "Ping $code (${ms}ms)")
+            if (!quiet) TunnelLog.add(if (ok) "Ping $code OK (${ms}ms)" else "Ping $code (${ms}ms)")
             ok
         } catch (e: Exception) {
-            TunnelLog.add("Ping gagal (${shortReason(e)})")
+            if (!quiet) TunnelLog.add("Ping gagal (${shortReason(e)})")
             false
         } finally {
             try { socks?.close() } catch (_: Exception) { }
