@@ -163,6 +163,8 @@ object AirplaneRecovery {
             try { Thread.sleep(3_000) } catch (_: InterruptedException) { return }
             if (!CoreServiceManager.isRunning()) return
             if (SlowDnsManager.isActive()) SlowDnsManager.forceRestart()
+            // Profil SSH: TCP helper lama sudah mati; mulai ulang sebelum core disambung ulang
+            SshManager.restartForRecovery()
             CoreServiceManager.reconnectForRecovery()
 
             // Beri waktu tunnel naik, lalu uji ping
