@@ -23,17 +23,7 @@ object AutoPing {
     const val KEY_INTERVAL = "pref_nisa_ping_interval"
     // Bawaan seperti HTTP Custom: www.google.com, balasan 204. Tujuan lain (mis. dns.google) membalas 200.
     private const val DEFAULT_URL = "http://www.google.com/generate_204"
-    // Interval dalam milidetik. Pengaturan diisi dalam detik dan boleh desimal (0.1 = 100 ms, minimal 0.1).
-    private const val DEFAULT_INTERVAL_MS = 1000L
-    private const val MIN_INTERVAL_MS = 100L
-    private const val MAX_INTERVAL_MS = 3_600_000L
-    // Interval bila hanya mode pesawat otomatis yang aktif (Auto ping mati), supaya tidak boros data
-    private const val RECOVERY_ONLY_INTERVAL_MS = 5000L
-    // SlowDNS: tiap permintaan butuh beberapa detik, ping rapat hanya membebani tunnel
-    private const val SLOWDNS_MIN_INTERVAL_MS = 1000L
-    // Ping gagal berturut-turut dihitung per waktu (sekitar 3 detik), bukan per jumlah, supaya interval rapat
-    // tidak memicu restart dnstt / mode pesawat dalam sepersekian detik
-    private const val FAIL_WINDOW_MS = 3000L
+    private const val DEFAULT_INTERVAL = 1
 
     @Volatile
     private var generation = 0
@@ -115,31 +105,8 @@ object AutoPing {
         MmkvManager.decodeSettingsString(KEY_URL, DEFAULT_URL)?.trim().orEmpty().ifEmpty { DEFAULT_URL }
             .let { if (it.contains("gstatic", true)) DEFAULT_URL else it }
 
-    /** Interval ping dalam milidetik dari pengaturan (detik, boleh desimal; koma dibaca sebagai titik). */
-    private fun currentIntervalMs(): Long {
-        val sec = MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.replace(',', '.')?.toDoubleOrNull()
-        val ms = if (sec != null && sec > 0.0) Math.round(sec * 1000.0) else DEFAULT_INTERVAL_MS
-        return ms.coerceIn(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
-    }
-
-    private fun failLimit(intervalMs: Long): Int =
-        maxOf(3, ((FAIL_WINDOW_MS + intervalMs - 1) / intervalMs).toInt())
-
-    // Log ping dibatasi 1 baris per detik bila interval di bawah 1 detik, supaya tab LOG dan berkas log tidak banjir
-    @Volatile
-    private var plogAt = 0L
-
-    private fun plog(msg: String) {
-        if (currentIntervalMs() >= 1000L) {
-            TunnelLog.add(msg)
-            return
-        }
-        val now = System.currentTimeMillis()
-        if (now - plogAt >= 1000L) {
-            plogAt = now
-            TunnelLog.add(msg)
-        }
-    }
+    private fun currentInterval(): Int =
+        (MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.toIntOrNull() ?: DEFAULT_INTERVAL).coerceIn(1, 3600)
 
     private fun hostOf(url: String): String = try { URL(url).host } catch (_: Exception) { url }
 
@@ -157,22 +124,18 @@ object AutoPing {
         var dnsRestarted = false
         var wasEnabled = false
         var lastUrl = ""
-        var lastInterval = -1L
+        var lastInterval = -1
         if (!pause(2000)) return
         while (gen == generation) {
-            // Mode pesawat otomatis butuh ping walau Auto ping dimatikan (log ping ikut tampil)
-            val pingOn = MmkvManager.decodeSettingsBool(KEY_ENABLED, false)
-            if (!pingOn && !AirplaneRecovery.isEnabled()) {
+            if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false)) {
                 wasEnabled = false
                 if (!pause(3000)) return
                 continue
             }
             val url = currentUrl()
-            var interval = if (pingOn) currentIntervalMs() else maxOf(currentIntervalMs(), RECOVERY_ONLY_INTERVAL_MS)
-            if (SlowDnsManager.isActive()) interval = maxOf(interval, SLOWDNS_MIN_INTERVAL_MS)
-            val limit = failLimit(interval)
+            val interval = currentInterval()
             if (!wasEnabled || url != lastUrl || interval != lastInterval) {
-                TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval}ms")
+                TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval}s")
                 wasEnabled = true
                 lastUrl = url
                 lastInterval = interval
@@ -185,9 +148,9 @@ object AutoPing {
             } else {
                 fails++
             }
-            if (fails == limit) TunnelLog.add("Ping gagal $limit kali berturut-turut, koneksi mungkin terputus")
+            if (fails == 3) TunnelLog.add("Ping gagal 3 kali berturut-turut, koneksi mungkin terputus")
             // Selama pemulihan mode pesawat berjalan, restart dnstt diatur oleh AirplaneRecovery
-            if (fails >= limit && !AirplaneRecovery.isBusy()) {
+            if (fails >= 3 && !AirplaneRecovery.isBusy()) {
                 if (SlowDnsManager.restartStale()) {
                     // Tahap 1 (SlowDNS): dnstt sudah dimulai ulang, beri kesempatan sebelum mode pesawat
                     fails = 0
@@ -200,12 +163,12 @@ object AutoPing {
                     fails = 0
                 }
             }
-            // Tunggu per 100 ms (maks) supaya perubahan tujuan/interval di pengaturan langsung berlaku
-            val started = System.currentTimeMillis()
-            while (System.currentTimeMillis() - started < interval && gen == generation) {
-                val left = interval - (System.currentTimeMillis() - started)
-                if (!pause(minOf(100L, maxOf(left, 1L)))) return
-                if (MmkvManager.decodeSettingsBool(KEY_ENABLED, false) != pingOn || currentUrl() != url) break
+            // Tunggu per detik supaya perubahan tujuan/interval di pengaturan langsung berlaku
+            var waited = 0
+            while (waited < interval && gen == generation) {
+                if (!pause(1000)) return
+                waited++
+                if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false) || currentUrl() != url) break
             }
         }
     }
