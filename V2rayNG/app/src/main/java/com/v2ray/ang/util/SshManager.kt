@@ -16,6 +16,9 @@ object SshManager {
     // Port SOCKS bawaan aplikasi 10808 dan SlowDNS 10899, jadi pakai 10898.
     const val SSH_LOCAL_PORT = 10898
 
+    /** Jendela terima SSH per aliran untuk SlowDNS (KB). Bawaan pustaka Go 2048 KB. */
+    private const val SLOWDNS_SSH_WINDOW_KB = 128
+
     private const val MAX_RETRY = 5
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -217,6 +220,12 @@ object SshManager {
         return try {
             val pb = ProcessBuilder(cmd).redirectErrorStream(true)
             pb.environment()["SSH_PASS"] = pass // lewat environment, bukan argumen proses
+            if (profile.slowDnsEnabled) {
+                // Jalur DNS sempit: jendela terima SSH bawaan 2 MB per aliran membuat data satu aliran (mis. video)
+                // mengantre berdetik-detik di depan ping dan aplikasi lain. Batasi supaya antrean pendek.
+                pb.environment()["NISA_SSH_WINDOW_KB"] = SLOWDNS_SSH_WINDOW_KB.toString()
+                TunnelLog.detail("SSH: jendela terima ${SLOWDNS_SSH_WINDOW_KB} KB per aliran (SlowDNS)")
+            }
             val p = pb.start()
             val accepted = synchronized(this) {
                 if (active(gen)) {
