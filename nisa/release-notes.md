@@ -1,3 +1,9 @@
+# 2.4.47
+
+- Koneksi SlowDNS lebih stabil: aplikasi kini memilih sendiri jalur DNS yang sehat saat tersambung.
+- Pengoptimalan koneksi dan stabilitas.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.46
 
 - Type Otomatis kini langsung tersambung tanpa tahap uji tipe, jadi koneksi lebih cepat naik dan tidak
