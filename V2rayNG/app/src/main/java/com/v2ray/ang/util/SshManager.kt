@@ -22,9 +22,30 @@ object SshManager {
     private const val RETRY_DELAY_MS = 3000L
     private const val STABLE_MS = 20_000L
 
+    // Sambungan SSH paralel: satu TCP sering dibatasi per-alur oleh CDN/proxy/server, jadi aliran
+    // dibagi ke beberapa sambungan. Ubah ke 1 untuk mematikan. Dimatikan otomatis (per akun) jika
+    // server menendang sambungan saat login kedua (akun dibatasi 1 perangkat).
+    const val PARALLEL_CONNS = 2
+    private const val POOL_KICK_WINDOW_MS = 30_000L
+    private val poolBlocked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Jumlah sambungan untuk helper. SlowDNS tetap 1: jalurnya DNS lambat, tambahan hanya merusak. */
+    internal fun connsFor(slowDns: Boolean, blocked: Boolean): Int =
+        if (slowDns || blocked) 1 else PARALLEL_CONNS
+
+    /** True bila helper mati tak lama setelah sambungan tambahan login = server menolak login ganda. */
+    internal fun looksKicked(poolUpAt: Long, exitAt: Long): Boolean =
+        poolUpAt > 0 && exitAt - poolUpAt in 0..POOL_KICK_WINDOW_MS
+
+    private fun poolKey(profile: ProfileItem) =
+        "${profile.username.orEmpty().trim()}@${profile.server.orEmpty().trim()}:${profile.serverPort.orEmpty().trim()}"
+
     private var process: Process? = null
     @Volatile private var stopping = false
     @Volatile private var generation = 0
+    // Profil terakhir yang dijalankan, untuk memulai ulang helper saat pemulihan mode pesawat.
+    @Volatile private var lastApp: Context? = null
+    @Volatile private var lastProfile: ProfileItem? = null
 
     private class Launched(val process: Process?, val fatal: Boolean)
 
@@ -61,6 +82,8 @@ object SshManager {
 
     fun start(context: Context, profile: ProfileItem) {
         val app = context.applicationContext
+        lastApp = app
+        lastProfile = profile
         TunnelLog.init(app)
         TunnelLog.detail("SSH: sesi baru")
         var gen = 0
@@ -75,6 +98,19 @@ object SshManager {
 
     fun stop() {
         synchronized(this) { stopLocked() }
+        lastProfile = null
+    }
+
+    /**
+     * Mulai ulang helper dengan profil terakhir (sambungan TCP lama mati setelah jaringan berganti,
+     * dan jatah percobaan ulang supervisor mungkin sudah habis). False jika tidak ada sesi SSH aktif.
+     */
+    fun restartForRecovery(): Boolean {
+        val app = lastApp ?: return false
+        val profile = lastProfile ?: return false
+        TunnelLog.add("SSH: dimulai ulang untuk pemulihan")
+        start(app, profile)
+        return true
     }
 
     private fun stopLocked() {
@@ -94,6 +130,7 @@ object SshManager {
             if (launched.fatal) return
             val p = launched.process
             var connectedAt = 0L
+            var poolUpAt = 0L
             var code = -1
             if (p != null) {
                 try {
@@ -109,6 +146,9 @@ object SshManager {
                                 TunnelLog.add("SSH login berhasil, menguji internet...")
                                 AutoPing.verify()
                                 TunnelLog.detail("SSH: " + line.removePrefix("[sshsocks] "))
+                            } else if (line.contains("pool: sambungan tambahan") && line.contains("login")) {
+                                poolUpAt = System.currentTimeMillis()
+                                TunnelLog.detail("SSH: " + line.removePrefix("[sshsocks] "))
                             } else if (line.contains("forward ")) {
                                 // Kegagalan forward (helper membatasi 10 baris) = alasan asli internet tidak lewat
                                 TunnelLog.add("SSH: " + line.removePrefix("[sshsocks] "))
@@ -122,6 +162,9 @@ object SshManager {
                 code = try { p.waitFor() } catch (_: Exception) { -1 }
             }
             if (!active(gen)) return
+            if (looksKicked(poolUpAt, System.currentTimeMillis()) && poolBlocked.add(poolKey(profile))) {
+                TunnelLog.add("SSH: server membatasi login ganda, memakai 1 sambungan")
+            }
             if (connectedAt > 0 && System.currentTimeMillis() - connectedAt >= STABLE_MS) attempt = 0
             attempt++
             if (attempt > MAX_RETRY) {
@@ -160,7 +203,8 @@ object SshManager {
             "-host", target,
             "-user", user,
             "-listen", "127.0.0.1:$SSH_LOCAL_PORT",
-            "-known-hosts", knownHosts.absolutePath
+            "-known-hosts", knownHosts.absolutePath,
+            "-conns", connsFor(profile.slowDnsEnabled, poolBlocked.contains(poolKey(profile))).toString()
         )
 
         try {
@@ -168,6 +212,8 @@ object SshManager {
                 cmd += listOf("-connect", "127.0.0.1:${SlowDnsManager.SLOW_DNS_LOCAL_PORT}")
                 // Jabat tangan SSH lewat DNS lambat (MTU kecil): beri waktu lebih panjang dari 30 detik
                 cmd += listOf("-handshake", "120")
+                // Balasan keepalive lewat DNS bisa lambat: jangan cepat dianggap mati
+                cmd += listOf("-keepalive-timeout", "90")
             } else if (!profile.sshProxy.isNullOrBlank()) {
                 // Format [user:pass@]host:port. Semua IP host proxy dicoba berurutan oleh helper.
                 val raw = profile.sshProxy.orEmpty().trim()
