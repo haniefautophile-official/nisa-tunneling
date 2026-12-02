@@ -36,25 +36,14 @@ object CoreOutboundBuilder {
         }
 
         outbound ?: return null
-        val ret = updateOutboundWithGlobalSettings(outbound, profileItem.slowDnsEnabled)
+        val ret = updateOutboundWithGlobalSettings(outbound)
         if (!ret) return null
         return outbound
     }
 
-    /**
-     * Mux otomatis untuk VMess/VLESS lewat SlowDNS: tiap koneksi baru lewat tunnel DNS menelan banyak
-     * detik (buka stream + jabat tangan TLS/WS). Dengan mux, koneksi aplikasi berbagi satu stream.
-     * Server harus mendukung mux.cool (Xray/V2Ray ya; sing-box tidak). Ubah ke false untuk mematikan.
-     */
-    const val SLOWDNS_AUTO_MUX = true
-    private const val SLOWDNS_MUX_CONCURRENCY = 8
-
-    private fun updateOutboundWithGlobalSettings(outbound: OutboundBean, slowDns: Boolean = false): Boolean {
+    private fun updateOutboundWithGlobalSettings(outbound: OutboundBean): Boolean {
         try {
             var muxEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false)
-            val autoMux = SLOWDNS_AUTO_MUX && slowDns &&
-                (outbound.protocol.equals(EConfigType.VMESS.name, true) || outbound.protocol.equals(EConfigType.VLESS.name, true))
-            if (autoMux) muxEnabled = true
             val protocol = outbound.protocol
             if (protocol.equals(EConfigType.SHADOWSOCKS.name, true)
                 || protocol.equals(EConfigType.SOCKS.name, true)
@@ -72,8 +61,7 @@ object CoreOutboundBuilder {
 
             if (muxEnabled) {
                 outbound.mux?.enabled = true
-                outbound.mux?.concurrency = if (autoMux) SLOWDNS_MUX_CONCURRENCY
-                    else MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8").orEmpty().toInt()
+                outbound.mux?.concurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8").orEmpty().toInt()
                 outbound.mux?.xudpConcurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, AppConfig.DEFAULT_MUX_XUDP_CONCURRENCY).orEmpty().toInt()
                 outbound.mux?.xudpProxyUDP443 = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
                 if (protocol.equals(EConfigType.VLESS.name, true) && outbound.settings?.flow?.isNotEmpty() == true) {
