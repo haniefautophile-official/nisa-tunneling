@@ -3,7 +3,10 @@ package com.v2ray.ang.util
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -215,6 +218,110 @@ object SlowDnsManager {
         "unknown"
     }
 
+    // ---------------------------------------------------------------- uji resolver otomatis
+
+    private const val PROBE_COUNT = 6
+    private const val PROBE_GAP_MS = 120L
+    private const val PROBE_TIMEOUT_MS = 1500
+    private const val PROBE_MIN_OK = 4
+    private val probeCache = HashMap<String, List<String>>()
+
+    private class ProbeResult(val addr: String, val replies: Int, val medianMs: Long)
+
+    private fun probeQtype(): Int = when (SlowDnsTypeProbe.PREFERRED_TYPE.lowercase()) {
+        "aaaa" -> 28
+        "txt" -> 16
+        else -> 65
+    }
+
+    /** Satu paket query DNS ke "<acak>.<domain>" supaya resolver meneruskannya ke server tunnel. */
+    private fun buildProbe(id: Int, domain: String, qtype: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        out.write(id shr 8); out.write(id and 0xff)
+        out.write(0x01); out.write(0x00) // RD
+        out.write(0); out.write(1); out.write(0); out.write(0); out.write(0); out.write(0); out.write(0); out.write(0)
+        val label = java.lang.Long.toHexString(java.util.Random().nextLong() and 0xffffffffffL)
+        for (l in listOf(label) + domain.split('.').filter { it.isNotEmpty() }) {
+            val b = l.toByteArray(Charsets.US_ASCII)
+            out.write(b.size.coerceAtMost(63)); out.write(b, 0, b.size.coerceAtMost(63))
+        }
+        out.write(0)
+        out.write(qtype shr 8); out.write(qtype and 0xff)
+        out.write(0); out.write(1)
+        return out.toByteArray()
+    }
+
+    private fun probeOne(addr: String, domain: String, qtype: Int): ProbeResult {
+        val rtts = ArrayList<Long>()
+        try {
+            val host = addr.substringBeforeLast(':')
+            val port = addr.substringAfterLast(':').toIntOrNull() ?: 53
+            DatagramSocket().use { sock ->
+                sock.soTimeout = PROBE_TIMEOUT_MS
+                sock.connect(InetSocketAddress(host, port))
+                val buf = ByteArray(2048)
+                for (i in 0 until PROBE_COUNT) {
+                    val id = 0x5000 + i
+                    val q = buildProbe(id, domain, qtype)
+                    val t0 = System.nanoTime()
+                    sock.send(DatagramPacket(q, q.size))
+                    try {
+                        while (true) {
+                            val rp = DatagramPacket(buf, buf.size)
+                            sock.receive(rp)
+                            val gotId = ((buf[0].toInt() and 0xff) shl 8) or (buf[1].toInt() and 0xff)
+                            if (rp.length >= 12 && gotId == id && (buf[2].toInt() and 0x80) != 0) {
+                                rtts += (System.nanoTime() - t0) / 1_000_000L
+                                break
+                            }
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                    }
+                    Thread.sleep(PROBE_GAP_MS)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        rtts.sort()
+        return ProbeResult(addr, rtts.size, if (rtts.isEmpty()) Long.MAX_VALUE else rtts[rtts.size / 2])
+    }
+
+    /**
+     * Uji tiap resolver kandidat (alamat yang diisi + DNS operator) dengan beberapa query ke domain tunnel,
+     * lalu pakai hanya yang membalas lengkap dan tidak jauh lebih lambat dari yang tercepat. Resolver yang
+     * menjatuhkan paket (misalnya DNS umum yang diblok operator) dibuang otomatis. Hasil disimpan per jaringan,
+     * jadi sambung ulang tidak mengulang uji. Kalau tidak ada yang lolos, pakai alamat yang diisi saja.
+     */
+    private fun pickHealthyResolvers(p: Params, candidates: List<String>, typed: List<String>): List<String> {
+        val cacheKey = key(p) + "|" + candidates.joinToString(",")
+        synchronized(probeCache) { probeCache[cacheKey]?.let { return it } }
+        val qtype = probeQtype()
+        val results = java.util.Collections.synchronizedList(ArrayList<ProbeResult>())
+        val workers = candidates.map { a ->
+            thread(isDaemon = true, name = "nisa-slowdns-probe") { results += probeOne(a, p.domain, qtype) }
+        }
+        val deadline = System.currentTimeMillis() + PROBE_COUNT * (PROBE_TIMEOUT_MS + PROBE_GAP_MS) + 500
+        for (w in workers) {
+            val left = deadline - System.currentTimeMillis()
+            if (left > 0) try { w.join(left) } catch (_: InterruptedException) { }
+        }
+        val done = synchronized(results) { results.toList() }
+        val good = done.filter { it.replies >= PROBE_MIN_OK }.sortedBy { it.medianMs }
+        val chosen = if (good.isEmpty()) {
+            typed
+        } else {
+            val best = good.first().medianMs
+            good.filter { it.medianMs <= maxOf(best * 3, best + 400) }.map { it.addr }.take(POOL_MAX)
+        }
+        val summary = candidates.joinToString(" ") { a ->
+            val r = done.firstOrNull { it.addr == a }
+            if (r == null || r.replies < PROBE_MIN_OK) "${a.removeSuffix(":53")} gagal" else "${a.removeSuffix(":53")} ${r.medianMs}ms"
+        }
+        TunnelLog.add("SlowDNS: uji resolver: $summary, dipakai ${chosen.size}")
+        if (done.size == candidates.size) synchronized(probeCache) { probeCache[cacheKey] = chosen }
+        return chosen
+    }
+
     private fun key(p: Params) = p.domain + "|" + networkKey(p.context)
 
     private fun launchLocked(p: Params) {
@@ -255,7 +362,8 @@ object SlowDnsManager {
                 // Satu alamat saja + pool aktif: tambahkan DNS operator supaya query bergantian antar resolver.
                 if (resolvers.size == 1 && udp.pool) {
                     val extra = operatorDns(p.context).map { "$it:53" }.filter { it !in resolvers }
-                    resolvers = (resolvers + extra).take(POOL_MAX)
+                    val candidates = (resolvers + extra).take(POOL_MAX)
+                    resolvers = if (candidates.size > 1) pickHealthyResolvers(p, candidates, resolvers) else candidates
                 }
                 if (resolvers.isEmpty()) {
                     TunnelLog.add("SlowDNS: alamat resolver kosong sebelum '|', pakai DoH bawaan")
