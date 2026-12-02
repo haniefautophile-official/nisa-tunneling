@@ -54,6 +54,8 @@ var (
 	fPayload   = flag.String("payload-file", "", "berkas payload HTTP")
 	fKnownHost = flag.String("known-hosts", "", "berkas sidik jari host SSH")
 	fHandshake = flag.Int("handshake", 30, "batas waktu jabat tangan + login SSH (detik)")
+	fKeepAlive = flag.Int("keepalive-timeout", 30, "batas tunggu balasan keepalive SSH (detik)")
+	fConns     = flag.Int("conns", 1, "jumlah sambungan SSH paralel (1-4); tambahan bersifat best-effort")
 )
 
 func main() {
@@ -65,27 +67,15 @@ func main() {
 		log.Fatal("butuh -host dan -user")
 	}
 
-	conn, err := dialChain()
+	client, err := connectSSH(pass, true)
 	if err != nil {
-		log.Fatalf("gagal membuat sambungan: %v", err)
+		log.Fatal(err)
 	}
-	cfg := &ssh.ClientConfig{
-		User:            *fUser,
-		Auth:            []ssh.AuthMethod{ssh.Password(pass), keyboardInteractive(pass)},
-		HostKeyCallback: tofu(*fKnownHost, *fHost),
-		BannerCallback:  showBanner,
-		Timeout:         time.Duration(*fHandshake) * time.Second,
-	}
-	// NewClientConn tidak memakai cfg.Timeout; tanpa batas ini helper menggantung bila server diam.
-	_ = conn.SetDeadline(time.Now().Add(time.Duration(*fHandshake) * time.Second))
-	cc, chans, reqs, err := ssh.NewClientConn(conn, *fHost, cfg)
-	if err != nil {
-		log.Fatalf("SSH gagal: %v", err)
-	}
-	_ = conn.SetDeadline(time.Time{})
-	client := ssh.NewClient(cc, chans, reqs)
 	log.Printf("SSH tersambung ke %s sebagai %s", *fHost, *fUser)
 
+	pl := &pool{}
+	primary := &member{c: client}
+	pl.add(primary)
 	go keepAlive(client)
 
 	ln, err := net.Listen("tcp", *fListen)
@@ -99,12 +89,146 @@ func main() {
 		log.Printf("sambungan SSH terputus setelah %s: %v", time.Since(t0).Round(time.Second), err)
 		os.Exit(2)
 	}()
+	if n := *fConns; n > 1 {
+		if n > maxConns {
+			n = maxConns
+		}
+		go growPool(pl, pass, n-1)
+	}
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			log.Fatalf("accept: %v", err)
 		}
-		go handleSocks(c, client)
+		tuneTCP(c)
+		go handleSocks(c, pl)
+	}
+}
+
+// maxConns: batas atas sambungan SSH paralel supaya tidak membebani server dan batas login akun.
+const maxConns = 4
+
+// connectSSH: satu sambungan SSH utuh (rantai TCP/proxy/TLS/payload + login). Pesan galat sama
+// dengan versi lama karena tampil di tab LOG. Banner server hanya dicetak untuk sambungan utama.
+func connectSSH(pass string, primary bool) (*ssh.Client, error) {
+	conn, err := dialChain()
+	if err != nil {
+		return nil, fmt.Errorf("gagal membuat sambungan: %v", err)
+	}
+	cfg := &ssh.ClientConfig{
+		User:            *fUser,
+		Auth:            []ssh.AuthMethod{ssh.Password(pass), keyboardInteractive(pass)},
+		HostKeyCallback: tofu(*fKnownHost, *fHost),
+		Timeout:         time.Duration(*fHandshake) * time.Second,
+	}
+	if primary {
+		cfg.BannerCallback = showBanner
+	}
+	// NewClientConn tidak memakai cfg.Timeout; tanpa batas ini helper menggantung bila server diam.
+	_ = conn.SetDeadline(time.Now().Add(time.Duration(*fHandshake) * time.Second))
+	cc, chans, reqs, err := ssh.NewClientConn(conn, *fHost, cfg)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("SSH gagal: %v", err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return ssh.NewClient(cc, chans, reqs), nil
+}
+
+// member: satu sambungan SSH di dalam pool beserta jumlah aliran yang sedang berjalan.
+type member struct {
+	c      *ssh.Client
+	active int32
+}
+
+// pool: beberapa sambungan SSH ke server yang sama. Satu sambungan TCP sering dibatasi kecepatannya
+// oleh CDN/proxy/server per-alur, jadi aliran dibagi ke beberapa sambungan (yang paling longgar dulu).
+type pool struct {
+	mu sync.RWMutex
+	ms []*member
+	rr uint32
+}
+
+func (p *pool) add(m *member) {
+	p.mu.Lock()
+	p.ms = append(p.ms, m)
+	p.mu.Unlock()
+}
+
+func (p *pool) remove(m *member) {
+	p.mu.Lock()
+	for i, x := range p.ms {
+		if x == m {
+			p.ms = append(p.ms[:i:i], p.ms[i+1:]...)
+			break
+		}
+	}
+	p.mu.Unlock()
+}
+
+// pick: anggota dengan aliran aktif paling sedikit; seri dibagi bergiliran.
+func (p *pool) pick() *member {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	n := len(p.ms)
+	if n == 0 {
+		return nil
+	}
+	start := int(atomic.AddUint32(&p.rr, 1) % uint32(n))
+	best := p.ms[start]
+	for i := 1; i < n; i++ {
+		m := p.ms[(start+i)%n]
+		if atomic.LoadInt32(&m.active) < atomic.LoadInt32(&best.active) {
+			best = m
+		}
+	}
+	return best
+}
+
+// growPool: buka sambungan tambahan di latar belakang. Kegagalan (mis. akun dibatasi 1 login)
+// tidak pernah mengganggu sambungan utama: dicoba lagi sebentar lalu menyerah.
+func growPool(p *pool, pass string, extra int) {
+	for i := 0; i < extra; i++ {
+		go func(idx int) {
+			time.Sleep(time.Duration(2+idx) * time.Second)
+			fails := 0
+			for {
+				c, err := connectSSH(pass, false)
+				if err != nil {
+					fails++
+					if fails >= 2 {
+						log.Printf("pool: sambungan tambahan #%d dilewati (%v)", idx+2, err)
+						return
+					}
+					time.Sleep(10 * time.Second)
+					continue
+				}
+				fails = 0
+				m := &member{c: c}
+				p.add(m)
+				go keepAlive(c)
+				log.Printf("pool: sambungan tambahan #%d login", idx+2)
+				t := time.Now()
+				err = c.Wait()
+				p.remove(m)
+				log.Printf("pool: sambungan tambahan #%d putus setelah %s: %v", idx+2, time.Since(t).Round(time.Second), err)
+				// Putus cepat berulang = server menendang login ganda; jangan paksa terus.
+				if time.Since(t) < 30*time.Second {
+					return
+				}
+				time.Sleep(3 * time.Second)
+			}
+		}(i)
+	}
+}
+
+// tuneTCP: matikan Nagle dan aktifkan keepalive. Buffer soket sengaja tidak diubah supaya
+// auto-tuning kernel tetap bekerja.
+func tuneTCP(c net.Conn) {
+	if t, ok := c.(*net.TCPConn); ok {
+		_ = t.SetNoDelay(true)
+		_ = t.SetKeepAlive(true)
+		_ = t.SetKeepAlivePeriod(30 * time.Second)
 	}
 }
 
@@ -150,11 +274,27 @@ func tofu(file, host string) ssh.HostKeyCallback {
 	}
 }
 
+// keepAlive: SendRequest tanpa batas waktu menggantung selamanya bila jaringan berpindah/mati
+// (mis. setelah mode pesawat), sehingga helper tidak pernah sadar dan tidak ada yang menyambung ulang.
+// Batas ini menutup sambungan mati supaya Wait() kembali dan helper disambung ulang oleh aplikasi.
 func keepAlive(c *ssh.Client) {
+	limit := time.Duration(*fKeepAlive) * time.Second
 	for {
 		time.Sleep(15 * time.Second)
-		if _, _, err := c.SendRequest("keepalive@openssh.com", true, nil); err != nil {
-			log.Printf("keepalive gagal: %v", err)
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				log.Printf("keepalive gagal: %v", err)
+				c.Close()
+				return
+			}
+		case <-time.After(limit):
+			log.Printf("keepalive gagal: timeout %s, sambungan dianggap mati", limit)
 			c.Close()
 			return
 		}
@@ -244,6 +384,7 @@ func dialAny(list string) (net.Conn, error) {
 		}
 		c, err := net.DialTimeout("tcp", a, 8*time.Second)
 		if err == nil {
+			tuneTCP(c)
 			log.Printf("tersambung ke %s", a)
 			return c, nil
 		}
@@ -391,7 +532,11 @@ func discardBody(r *bufio.Reader, clen int64, chunked bool) error {
 
 // ---------- SOCKS5 (tanpa autentikasi, hanya CONNECT) ----------
 
-func handleSocks(c net.Conn, cl *ssh.Client) {
+// copyBufs: buffer salin dipakai ulang (32 KB = ukuran paket SSH maksimum) supaya GC tidak
+// bekerja keras saat banyak alur pendek (video/web membuka puluhan sambungan).
+var copyBufs = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
+
+func handleSocks(c net.Conn, pl *pool) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(15 * time.Second))
 	buf := make([]byte, 262)
@@ -437,7 +582,14 @@ func handleSocks(c net.Conn, cl *ssh.Client) {
 		return
 	}
 	port := binary.BigEndian.Uint16(buf[:2])
-	remote, err := cl.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	m := pl.pick()
+	if m == nil {
+		c.Write([]byte{5, 1, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	atomic.AddInt32(&m.active, 1)
+	defer atomic.AddInt32(&m.active, -1)
+	remote, err := m.c.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(int(port))))
 	if err != nil {
 		if atomic.AddInt32(&fwdErrs, 1) <= 10 {
 			log.Printf("forward %s:%d gagal: %v", host, port, err)
@@ -453,7 +605,10 @@ func handleSocks(c net.Conn, cl *ssh.Client) {
 	wg.Add(2)
 	cp := func(dst io.Writer, src io.Reader) {
 		defer wg.Done()
-		_, _ = io.Copy(dst, src)
+		bp := copyBufs.Get().(*[]byte)
+		// Bungkus agar io.CopyBuffer tidak memakai WriterTo/ReaderFrom bawaan (buffer baru tiap alur).
+		_, _ = io.CopyBuffer(struct{ io.Writer }{dst}, struct{ io.Reader }{src}, *bp)
+		copyBufs.Put(bp)
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
