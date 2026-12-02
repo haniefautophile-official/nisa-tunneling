@@ -337,7 +337,6 @@ def ping(s):
     }
 
 '''
-    block = block.replace("TunnelLog.add(", "plog(")  # NISA_PLOG: log ping dibatasi saat interval < 1 detik
     return rep(s, "    /** Menyalin baris [Warning]/[Error] dari log core (tag GoLog) ke tab LOG. */\n",
                block + "    /** Menyalin baris [Warning]/[Error] dari log core (tag GoLog) ke tab LOG. */\n", "anchor mirror")
 patch(f"{java}/util/AutoPing.kt", ping)
