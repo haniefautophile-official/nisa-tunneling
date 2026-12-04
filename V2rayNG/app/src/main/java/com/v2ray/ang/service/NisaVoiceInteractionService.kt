@@ -12,6 +12,7 @@ import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
 import android.view.View
+import com.v2ray.ang.util.TunnelLog
 
 /**
  * Jalur tanpa root untuk menyalakan/mematikan mode pesawat (cara yang sama dipakai aplikasi seperti HTTP Custom):
@@ -39,14 +40,21 @@ class NisaVoiceInteractionService : VoiceInteractionService() {
 
         /** Minta sesi suara mengubah mode pesawat. False jika NISA belum jadi aplikasi bantuan aktif. */
         fun requestAirplane(on: Boolean): Boolean {
-            val s = instance ?: return false
+            val s = instance ?: run {
+                TunnelLog.add("Mode pesawat: layanan asisten belum tersambung di proses ini")
+                return false
+            }
             val args = Bundle().apply {
                 putBoolean(EXTRA_AIRPLANE, true)
                 putBoolean(EXTRA_ON, on)
             }
             return try {
                 Handler(Looper.getMainLooper()).post {
-                    try { s.showSession(args, 0) } catch (_: Exception) { }
+                    try {
+                        s.showSession(args, 0)
+                    } catch (e: Exception) {
+                        TunnelLog.add("Mode pesawat: sesi asisten gagal dibuka (${(e.message ?: e.javaClass.simpleName).take(60)})")
+                    }
                 }
                 true
             } catch (_: Exception) {
@@ -76,7 +84,8 @@ class NisaVoiceSession(context: Context) : VoiceInteractionSession(context) {
             .putExtra(Settings.EXTRA_AIRPLANE_MODE_ENABLED, on)
         try {
             startVoiceActivity(intent)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            TunnelLog.add("Mode pesawat: layar pengaturan tidak bisa dibuka (${(e.message ?: e.javaClass.simpleName).take(60)})")
             hide()
         }
     }
