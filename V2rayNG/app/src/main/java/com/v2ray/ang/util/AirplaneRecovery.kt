@@ -30,19 +30,29 @@ object AirplaneRecovery {
     private const val AIRPLANE_ON_MS = 3_000L
     private const val CELLULAR_WAIT_MS = 45_000L
 
+    // Jeda sementara untuk masalah yang bisa berubah (Wi-Fi, asisten belum dipilih, gagal menyalakan):
+    // dicoba lagi setelah jeda, tidak terkunci permanen. Hanya habisnya MAX_ATTEMPTS yang mengunci sampai ping pulih.
+    private const val BLOCK_MS = 60_000L
+
     @Volatile private var busy = false
     @Volatile private var givenUp = false
+    @Volatile private var blockedUntil = 0L
+
+    private fun block() {
+        blockedUntil = System.currentTimeMillis() + BLOCK_MS
+    }
 
     fun isEnabled(): Boolean = MmkvManager.decodeSettingsBool(KEY_ENABLED, false)
 
     /** Dipakai AutoPing: tidak memicu lagi selama pemulihan berjalan atau setelah menyerah. */
     fun isBusy(): Boolean = busy
 
-    fun isBusyOrGivenUp(): Boolean = busy || givenUp
+    fun isBusyOrGivenUp(): Boolean = busy || givenUp || System.currentTimeMillis() < blockedUntil
 
     /** Dipanggil AutoPing saat ping berhasil: kejadian macet dianggap selesai. */
     fun onHealthy() {
         givenUp = false
+        blockedUntil = 0L
     }
 
     fun isAssistantActive(context: Context): Boolean = try {
@@ -91,6 +101,10 @@ object AirplaneRecovery {
 
     /** Ubah mode pesawat dan pastikan benar-benar berubah. Assistant dulu, root sebagai cadangan. */
     private fun setAirplane(context: Context, on: Boolean): Boolean {
+        if (isAssistantActive(context)) {
+            // Layanan asisten dibind sistem; setelah proses dimulai ulang butuh beberapa detik sampai siap
+            waitFor(6_000) { NisaVoiceInteractionService.instance != null }
+        }
         if (isAssistantActive(context) && NisaVoiceInteractionService.requestAirplane(on)) {
             if (waitFor(8_000) { airplaneOn(context) == on }) return true
             TunnelLog.add("Mode pesawat: sesi asisten tidak mengubah status, coba root")
@@ -110,7 +124,7 @@ object AirplaneRecovery {
         if (busy || givenUp) return
         val app = context.applicationContext
         if (!isAssistantActive(app) && !hasRoot(app)) {
-            givenUp = true
+            block()
             TunnelLog.add("Mode pesawat otomatis: NISA belum dipilih sebagai aplikasi bantuan (Pengaturan > Auto on/off mode pesawat)")
             return
         }
@@ -135,7 +149,7 @@ object AirplaneRecovery {
             if (!CoreServiceManager.isRunning()) return
             if (onWifi(context)) {
                 TunnelLog.add("Mode pesawat otomatis dilewati: sedang memakai Wi-Fi")
-                givenUp = true
+                block()
                 return
             }
             if (!waitFor(60_000, 2_000) { !inCall(context) }) return
@@ -153,8 +167,8 @@ object AirplaneRecovery {
                 }
             }
             if (!airplaneSet) {
-                TunnelLog.add("Mode pesawat: gagal dinyalakan")
-                givenUp = true
+                TunnelLog.add("Mode pesawat: gagal dinyalakan, dicoba lagi sebentar lagi")
+                block()
                 return
             }
             if (!waitFor(CELLULAR_WAIT_MS, 1_000) { cellularUp(context) }) {
