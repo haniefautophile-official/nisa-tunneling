@@ -24,6 +24,9 @@ object AutoPing {
     // Bawaan seperti HTTP Custom: www.google.com, balasan 204. Tujuan lain (mis. dns.google) membalas 200.
     private const val DEFAULT_URL = "http://www.google.com/generate_204"
     private const val DEFAULT_INTERVAL = 1
+    // SlowDNS: bila ping gagal terus selama ini, mode pesawat tetap dijalankan walau tahap restart dnstt
+    // tidak pernah sempat jalan (dnstt yang terus relaunch membuat masa tenggang 60 detik tak pernah habis).
+    private const val SLOWDNS_STUCK_MS = 75_000L
 
     @Volatile
     private var generation = 0
@@ -122,6 +125,7 @@ object AutoPing {
     private fun loop(gen: Int) {
         var fails = 0
         var dnsRestarted = false
+        var failStart = 0L
         var wasEnabled = false
         var lastUrl = ""
         var lastInterval = -1
@@ -140,13 +144,16 @@ object AutoPing {
                 lastUrl = url
                 lastInterval = interval
                 fails = 0
+                failStart = 0L
             }
             if (ping(url)) {
                 fails = 0
                 dnsRestarted = false
+                failStart = 0L
                 AirplaneRecovery.onHealthy()
             } else {
                 fails++
+                if (failStart == 0L) failStart = System.currentTimeMillis()
             }
             if (fails == 3) TunnelLog.add("Ping gagal 3 kali berturut-turut, koneksi mungkin terputus")
             // Selama pemulihan mode pesawat berjalan, restart dnstt diatur oleh AirplaneRecovery
@@ -156,7 +163,8 @@ object AutoPing {
                     fails = 0
                     dnsRestarted = true
                 } else if (AirplaneRecovery.isEnabled() && !AirplaneRecovery.isBusyOrGivenUp() &&
-                    (!SlowDnsManager.isActive() || dnsRestarted)
+                    (!SlowDnsManager.isActive() || dnsRestarted ||
+                        System.currentTimeMillis() - failStart >= SLOWDNS_STUCK_MS)
                 ) {
                     // Tahap 2: Trojan langsung ke sini; SlowDNS setelah dnstt dimulai ulang tapi masih macet
                     appContext?.let { AirplaneRecovery.start(it) { testOnce(currentUrl()) } }
