@@ -1,3 +1,8 @@
+# 2.4.48
+
+- Perbaikan Auto on/off mode pesawat: kini berjalan saat koneksi macet.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.47
 
 - Koneksi SlowDNS lebih stabil: aplikasi kini memilih sendiri jalur DNS yang sehat saat tersambung.
