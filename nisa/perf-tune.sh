@@ -42,7 +42,7 @@ def ping(s):
         "wait loop")
     s = rep(s, 'TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval}s")',
                'TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval} ms")', "log interval")
-    # log ping OK berkala: paling sering sekali per 30 dtk; gagal selalu dicatat
+    # log ping OK berkala: paling sering sekali per 1 dtk (bukan tiap 100 ms, supaya berkas log tidak banjir); gagal selalu dicatat
     s = rep(s, "    private val keepLock = Any()\n",
                "    private val keepLock = Any()\n    @Volatile\n    private var lastOkLogAt = 0L // NISA_PERF_V1\n",
             "keepLock")
@@ -50,10 +50,10 @@ def ping(s):
         "                val ok = codeInt in 200..399\n"
         "                TunnelLog.add(if (ok) \"Ping $code OK (${ms}ms)\" else \"Ping $code (${ms}ms)\")\n",
         "                val ok = codeInt in 200..399\n"
-        "                // NISA_PERF_V1: tulis ke berkas log paling sering sekali per 30 dtk bila OK; yang gagal selalu dicatat\n"
+        "                // NISA_PERF_V1: tulis ke berkas log paling sering sekali per 1 dtk bila OK; yang gagal selalu dicatat\n"
         "                val nowMs = System.currentTimeMillis()\n"
         "                if (!ok) lastOkLogAt = 0L\n"
-        "                if (!ok || nowMs - lastOkLogAt >= 30_000L || TunnelLog.isDetail()) {\n"
+        "                if (!ok || nowMs - lastOkLogAt >= 1_000L || TunnelLog.isDetail()) {\n"
         "                    if (ok) lastOkLogAt = nowMs\n"
         "                    TunnelLog.add(if (ok) \"Ping $code OK (${ms}ms)\" else \"Ping $code (${ms}ms)\")\n"
         "                }\n",
