@@ -23,6 +23,19 @@ object TunnelLog {
     @Volatile
     private var file: File? = null
 
+    // NISA_PERF_V1: formatter dipakai ulang (hanya dipanggil di dalam add() yang @Synchronized) dan ukuran
+    // berkas dihitung sendiri, jadi tiap baris log tidak lagi membuat objek baru + stat berkas.
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private var approxBytes = -1L
+
+    /** Penanda perubahan berkas log (waktu ubah, ukuran), supaya UI tidak membaca ulang isi yang sama. */
+    fun stamp(): Pair<Long, Long> = try {
+        val f = file
+        if (f != null) Pair(f.lastModified(), f.length()) else Pair(0L, 0L)
+    } catch (_: Exception) {
+        Pair(0L, 0L)
+    }
+
     /** True jika pengguna menyalakan "Log detail" (debug). Bawaan: mati, log singkat. */
     fun isDetail(): Boolean = try {
         MmkvManager.decodeSettingsBool(KEY_DETAIL, false)
@@ -49,12 +62,19 @@ object TunnelLog {
         Log.i("NisaLog", message)
         val f = file ?: return
         try {
-            if (f.length() > MAX_BYTES) {
-                val tail = readLines().takeLast(100)
-                f.writeText(tail.joinToString("\n") + "\n")
+            if (approxBytes < 0) approxBytes = f.length()
+            if (approxBytes > MAX_BYTES) {
+                // Proses lain ikut menulis berkas ini: pastikan dengan ukuran asli sebelum memangkas
+                approxBytes = f.length()
+                if (approxBytes > MAX_BYTES) {
+                    val tail = readLines().takeLast(100)
+                    f.writeText(tail.joinToString("\n") + "\n")
+                    approxBytes = f.length()
+                }
             }
-            val time = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-            f.appendText("[$time] ${message.replace('\n', ' ')}\n")
+            val line = "[${timeFmt.format(Date())}] ${message.replace('\n', ' ')}\n"
+            f.appendText(line)
+            approxBytes += line.length
         } catch (_: Exception) {
         }
     }
@@ -70,6 +90,7 @@ object TunnelLog {
     fun clear() {
         try {
             file?.writeText("")
+            approxBytes = 0L
         } catch (_: Exception) {
         }
     }
