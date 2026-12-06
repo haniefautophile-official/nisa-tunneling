@@ -19,15 +19,12 @@ def rep(s, old, new, label):
     assert s.count(old) == 1, f"anchor tidak unik/tidak ada: {label}"
     return s.replace(old, new)
 
-# ---------- 1) AutoPing: interval adaptif + log ping OK dijarangkan ----------
+# ---------- 1) AutoPing: log ping OK dijarangkan (interval ping tetap agresif / ikut kolom pengguna) ----------
 def ping(s):
     if "NISA_PERF_V1" in s:
         return s
     assert "NISA_PING_KEEP" in s, "jalankan optimize-network.sh dulu"
-    # bawaan 1 dtk -> 5 dtk
-    s = rep(s, "    private const val DEFAULT_INTERVAL = 1\n",
-               "    private const val DEFAULT_INTERVAL = 5 // NISA_PERF_V1 (sebelumnya 1 dtk: HTTP GET lewat tunnel tiap detik)\n",
-            "DEFAULT_INTERVAL")
+    # bawaan tetap 1 dtk (agresif); kolom interval yang diisi pengguna selalu dipakai apa adanya
     # interval dari pengguna (null = tidak diatur) dipisah dari bawaan
     s = rep(s,
         "    private fun currentInterval(): Int =\n"
@@ -35,9 +32,9 @@ def ping(s):
         "    private fun userInterval(): Int? =\n"
         "        MmkvManager.decodeSettingsString(KEY_INTERVAL, \"\")?.trim()?.toIntOrNull()?.coerceIn(1, 3600)\n"
         "\n"
-        "    // NISA_PERF_V1: tanpa pilihan pengguna, SlowDNS 10 dtk (jalurnya sempit), lainnya 5 dtk.\n"
+        "    // NISA_PERF_V1: kolom interval pengguna dipakai apa adanya; kosong = bawaan 1 dtk (agresif), semua protokol.\n"
         "    private fun currentInterval(): Int =\n"
-        "        userInterval() ?: if (SlowDnsManager.isActive()) 10 else DEFAULT_INTERVAL\n",
+        "        userInterval() ?: DEFAULT_INTERVAL\n",
         "currentInterval")
     # setelah ping gagal, ulangi tiap 1 dtk supaya deteksi macet/pemulihan tetap cepat (hanya bila bawaan)
     s = rep(s,
