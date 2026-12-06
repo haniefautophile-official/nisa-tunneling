@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -134,7 +135,8 @@ fun NisaTrafficScreen(onBackClick: () -> Unit) {
             delay(1000)
         }
     }
-    val isRunning = lastSeen != 0L && now - lastSeen < 8000L
+    // NISA_PERF_V1: detak tiap detik hanya mengubah `now`; layar recompose hanya saat status AKTIF/TIDAK AKTIF berganti
+    val isRunning by remember { derivedStateOf { lastSeen != 0L && now - lastSeen < 8000L } }
 
     LaunchedEffect(isRunning) {
         if (!isRunning) {
@@ -306,14 +308,23 @@ private fun NisaLogView(modifier: Modifier = Modifier) {
     val scroll = rememberScrollState()
     LaunchedEffect(Unit) {
         TunnelLog.init(context)
+        // NISA_PERF_V1: baca isi hanya bila berkas log/banner berubah (sebelumnya dibaca ulang tiap detik)
+        var lastStamp: Triple<Pair<Long, Long>, Long, Boolean>? = null
         while (true) {
-            lines = withContext(Dispatchers.IO) { TunnelLog.readLines() }
-            banner = withContext(Dispatchers.IO) {
-                try {
-                    val f = java.io.File(context.filesDir, "ssh_banner.txt")
-                    if (f.exists()) f.readText().trim() else ""
-                } catch (_: Exception) {
-                    ""
+            val stamp = withContext(Dispatchers.IO) {
+                val bf = java.io.File(context.filesDir, "ssh_banner.txt")
+                Triple(TunnelLog.stamp(), bf.lastModified(), bf.exists())
+            }
+            if (stamp != lastStamp) {
+                lastStamp = stamp
+                lines = withContext(Dispatchers.IO) { TunnelLog.readLines() }
+                banner = withContext(Dispatchers.IO) {
+                    try {
+                        val f = java.io.File(context.filesDir, "ssh_banner.txt")
+                        if (f.exists()) f.readText().trim() else ""
+                    } catch (_: Exception) {
+                        ""
+                    }
                 }
             }
             delay(1000)
