@@ -41,6 +41,9 @@ jobs:
       - name: Optimasi jaringan (keepalive SSH, DNS, wake lock)
         run: bash nisa/optimize-network.sh
 
+      - name: Tuning performa (ping adaptif, log hemat, helper SSH)
+        run: bash nisa/perf-tune.sh
+
       - name: Seed backup lama NISA1
         env:
           NISA_SEED: ${{ secrets.NISA_CONFIG_KEY || secrets.APP_KEYSTORE_PASSWORD }}
