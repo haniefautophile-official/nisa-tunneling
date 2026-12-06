@@ -21,6 +21,7 @@ import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.PackageUidResolver
+import com.v2ray.ang.util.NisaTraffic
 import com.v2ray.ang.util.Utils
 
 object CoreConfigManager {
@@ -100,7 +101,7 @@ object CoreConfigManager {
         val json = JsonUtil.parseString(raw)?.takeIf { it.isJsonObject }?.asJsonObject ?: return result
 
         // Inject or remove traffic statistics configuration based on user preference
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) == true) {
+        if (NisaTraffic.SPEED_ON == true) {
             if (!json.has("stats")) {
                 json.add("stats", JsonObject())
             }
@@ -180,7 +181,7 @@ object CoreConfigManager {
         v2rayConfig.log.loglevel = if (com.v2ray.ang.util.TunnelLog.isDetail()) "info" else (MmkvManager.decodeSettingsString(AppConfig.PREF_LOGLEVEL) ?: "warning")
         v2rayConfig.remarks = primaryResolvedOutbound.entry.profile.remarks
 
-        configureInbounds(v2rayConfig)
+        configureInbounds(configContext, v2rayConfig)
 
         if (v2rayConfig.outbounds.isNotEmpty()) {
             v2rayConfig.outbounds.removeAt(0)
@@ -204,7 +205,7 @@ object CoreConfigManager {
 
         // User routing rules (policyGroupBalancerTags rewrites TAG_PROXY→balancer when main is POLICYGROUP).
         configureRouting(configContext, v2rayConfig, policyGroupBalancerTags)
-        configureFakeDns(v2rayConfig)
+        configureFakeDns(configContext, v2rayConfig)
         configureDns(configContext, v2rayConfig, policyGroupBalancerTags)
         configureLocalDns(configContext, v2rayConfig)
         configureRootModeDns(v2rayConfig)
@@ -512,7 +513,7 @@ object CoreConfigManager {
     /**
      * Configure inbound listeners and related runtime options.
      */
-    private fun configureInbounds(v2rayConfig: V2rayConfig) {
+    private fun configureInbounds(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
         val vpn = SettingsManager.isVpnMode()
         val useHev = SettingsManager.isUsingHevTun()
         val forcedByHev = vpn && useHev
@@ -551,7 +552,8 @@ object CoreConfigManager {
             MmkvManager.decodeSettingsBool(AppConfig.PREF_SNIFFING_ENABLED, true) != false
         inbound1.sniffing?.enabled = fakedns || sniffAllTlsAndHttp
         inbound1.sniffing?.routeOnly =
-            MmkvManager.decodeSettingsBool(AppConfig.PREF_ROUTE_ONLY_ENABLED, false)
+            MmkvManager.decodeSettingsBool(AppConfig.PREF_ROUTE_ONLY_ENABLED, false) &&
+                !isSshFakeDns(configContext) // NISA_SSH_FAKEDNS_V1: routeOnly membuat tujuan tetap IP palsu
         if (!sniffAllTlsAndHttp) {
             inbound1.sniffing?.destOverride?.clear()
         }
@@ -584,13 +586,23 @@ object CoreConfigManager {
     /**
      * Enable fake DNS when local DNS and fake DNS are both enabled.
      */
-    private fun configureFakeDns(v2rayConfig: V2rayConfig) {
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
+    private fun configureFakeDns(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
+        // NISA_SSH_FAKEDNS_V1: profil SSH ikut FakeDNS walau "Local DNS" mati (pengaturan Fake DNS yang sama).
+        if ((MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true || isSshFakeDns(configContext))
             && MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
         ) {
             v2rayConfig.fakedns = listOf(V2rayConfig.FakednsBean())
         }
     }
+
+    /**
+     * NISA_SSH_FAKEDNS_V1: true bila profil utama SSH dan pengaturan Fake DNS menyala.
+     * DNS lewat tunnel SlowDNS sangat mahal; dengan FakeDNS aplikasi dijawab IP palsu seketika, lalu core
+     * mengembalikan nama domain asli (sniffing fakedns) dan helper SSH meresolusinya di sisi server.
+     */
+    private fun isSshFakeDns(configContext: CoreConfigContext): Boolean =
+        MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true &&
+            configContext.resolvedOutbounds.firstOrNull()?.entry?.profile?.configType == EConfigType.SSH
 
     /**
      * Collect domain rules that target one outbound tag.
@@ -643,7 +655,10 @@ object CoreConfigManager {
             return
         }
 
-        if (localDnsOn && MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true) {
+        if (isSshFakeDns(configContext)) {
+            // NISA_SSH_FAKEDNS_V1: tanpa filter domain = semua pertanyaan DNS dari HP dijawab IP palsu di urutan teratas
+            v2rayConfig.dns?.servers?.add(0, V2rayConfig.DnsBean.ServersBean(address = "fakedns"))
+        } else if (localDnsOn && MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true) {
             val geositeCn = arrayListOf(AppConfig.GEOSITE_CN)
             val routingDomains = configContext.routingDomainRules
                 .asSequence()
@@ -747,7 +762,7 @@ object CoreConfigManager {
      * Remove speed-test runtime sections when the feature is disabled.
      */
     private fun applySpeedDisabled(v2rayConfig: V2rayConfig) {
-        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) != true) {
+        if (NisaTraffic.SPEED_ON != true) {
             v2rayConfig.stats = null
             v2rayConfig.policy?.system = null
         }
@@ -928,6 +943,7 @@ object CoreConfigManager {
             hosts = hosts,
             tag = AppConfig.TAG_DNS,
             disableFallbackIfMatch = true,
+            queryStrategy = if (MmkvManager.decodeSettingsBool(AppConfig.PREF_IPV6_ENABLED) == true) null else "UseIPv4", // NISA_DNS_V4
             enableParallelQuery = if ((domesticDns.size + remoteDns.size) > 2) true else null,
         )
 
