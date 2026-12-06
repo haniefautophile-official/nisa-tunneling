@@ -25,9 +25,17 @@ object SshManager {
     private const val RETRY_DELAY_MS = 3000L
     private const val STABLE_MS = 20_000L
 
+    // Setelah MAX_RETRY percobaan cepat gagal (mis. server reboot), SSH tidak berhenti: menunggu dengan
+    // jeda bertahap (10 dtk, lalu 20 dtk, lalu 30 dtk) dan terus mencoba selama VPN masih hidup.
+    private const val SLOW_RETRY_MIN_MS = 10_000L
+    private const val SLOW_RETRY_MAX_MS = 30_000L
+
     private var process: Process? = null
     @Volatile private var stopping = false
     @Volatile private var generation = 0
+    // Penanda "sambung ulang sekarang": memutus jeda tunggu dan menyetel ulang hitungan percobaan
+    @Volatile private var kick = false
+    @Volatile private var supervising = false
 
     private class Launched(val process: Process?, val fatal: Boolean)
 
@@ -80,6 +88,38 @@ object SshManager {
         synchronized(this) { stopLocked() }
     }
 
+    /** True selama sesi SSH sedang dijaga (VPN hidup dengan profil SSH), termasuk saat menunggu percobaan berikutnya. */
+    fun isStarted(): Boolean = supervising && !stopping
+
+    /** True jika proses helper SSH benar-benar hidup saat ini. */
+    fun isHelperAlive(): Boolean {
+        val p = process ?: return false
+        return try { p.exitValue(); false } catch (_: IllegalThreadStateException) { true } catch (_: Exception) { false }
+    }
+
+    /**
+     * Sambung ulang SSH sekarang juga (dipakai pemulihan mode pesawat): helper lama dimatikan, jeda tunggu
+     * dilewati, dan hitungan percobaan mulai dari awal. Tidak berbuat apa-apa jika SSH tidak sedang dijaga.
+     */
+    fun restartNow() {
+        if (!isStarted()) return
+        TunnelLog.add("SSH: disambung ulang")
+        kick = true
+        try { process?.destroy() } catch (_: Exception) { }
+    }
+
+    /** Tunggu [ms] dalam langkah kecil; berhenti lebih awal jika sesi diganti/dihentikan atau ada permintaan sambung ulang. */
+    private fun waitRetry(gen: Int, ms: Long): Boolean {
+        var t = 0L
+        while (t < ms) {
+            if (!active(gen)) return false
+            if (kick) return true
+            try { Thread.sleep(250) } catch (_: InterruptedException) { return false }
+            t += 250
+        }
+        return active(gen)
+    }
+
     private fun stopLocked() {
         stopping = true
         generation++
@@ -90,8 +130,19 @@ object SshManager {
     }
 
     private fun supervise(ctx: Context, profile: ProfileItem, gen: Int) {
-        var attempt = 0
+        supervising = true
+        try {
+            superviseLoop(ctx, profile, gen)
+        } finally {
+            // Hanya sesi terbaru yang boleh menurunkan penanda (sesi lama bisa selesai setelah sesi baru mulai)
+            if (gen == generation) supervising = false
+        }
+    }
+
+    private fun superviseLoop(ctx: Context, profile: ProfileItem, gen: Int) {
+        var fails = 0
         while (active(gen)) {
+            kick = false
             try { File(ctx.filesDir, "ssh_banner.txt").delete() } catch (_: Exception) { }
             val launched = launch(ctx, profile, gen)
             if (launched.fatal) return
@@ -125,15 +176,26 @@ object SshManager {
                 code = try { p.waitFor() } catch (_: Exception) { -1 }
             }
             if (!active(gen)) return
-            if (connectedAt > 0 && System.currentTimeMillis() - connectedAt >= STABLE_MS) attempt = 0
-            attempt++
-            if (attempt > MAX_RETRY) {
-                TunnelLog.add("SSH: gagal setelah $MAX_RETRY percobaan, berhenti")
-                return
+            // Sesi yang sempat stabil dianggap sehat: hitungan gagal mulai dari awal
+            if (connectedAt > 0 && System.currentTimeMillis() - connectedAt >= STABLE_MS) fails = 0
+            // Sambung ulang diminta pemulihan mode pesawat: mulai dari awal tanpa jeda
+            if (kick) {
+                fails = 0
+                continue
             }
-            TunnelLog.add("SSH terputus, mencoba lagi ($attempt/$MAX_RETRY)")
-            TunnelLog.detail("SSH: kode keluar $code, jeda 3s")
-            try { Thread.sleep(RETRY_DELAY_MS) } catch (_: InterruptedException) { return }
+            fails++
+            if (fails <= MAX_RETRY) {
+                // Tahap cepat: MAX_RETRY percobaan, jeda 3 detik
+                TunnelLog.add("SSH terputus, mencoba lagi ($fails/$MAX_RETRY)")
+                TunnelLog.detail("SSH: kode keluar $code, jeda 3s")
+                waitRetry(gen, RETRY_DELAY_MS)
+            } else {
+                // Tahap lambat: server kemungkinan mati/reboot. Tidak menyerah, terus mencoba dengan jeda bertahap.
+                val delay = minOf(SLOW_RETRY_MIN_MS * (fails - MAX_RETRY), SLOW_RETRY_MAX_MS)
+                if (fails > 1_000_000) fails = MAX_RETRY + 10
+                TunnelLog.add("SSH: server belum bisa dihubungi, coba lagi ${delay / 1000} dtk")
+                waitRetry(gen, delay)
+            }
         }
     }
 
