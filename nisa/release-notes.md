@@ -1,3 +1,15 @@
+# 2.4.50
+
+- Auto on/off mode pesawat kini benar-benar memulihkan akun SSH: setelah mode pesawat, koneksi SSH ikut
+  disambung ulang, tidak hanya core.
+- SSH tidak lagi berhenti permanen saat server sedang mati atau reboot: aplikasi terus mencoba dengan jeda
+  bertahap dan tersambung sendiri begitu server hidup lagi.
+- Kalau 5 percobaan mode pesawat belum berhasil, aplikasi menunggu 3 menit lalu mencoba lagi, tidak terkunci
+  sampai VPN dimatikan manual.
+- Auto ping kembali agresif: bawaan 0,1 detik di semua protokol (termasuk SlowDNS). Kalau kolom interval diisi,
+  angka itu yang dipakai apa adanya.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.49
 
 - Koneksi lebih ringan: Auto ping kini tiap 5 detik saat koneksi sehat (10 detik di SlowDNS), lalu otomatis
