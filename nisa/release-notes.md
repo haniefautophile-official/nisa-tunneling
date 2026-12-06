@@ -8,6 +8,7 @@
   sampai VPN dimatikan manual.
 - Auto ping kembali agresif: bawaan 0,1 detik di semua protokol (termasuk SlowDNS). Kalau kolom interval diisi,
   angka itu yang dipakai apa adanya.
+- Baris ping di tab Log kini tampil tiap 1 detik (sebelumnya tiap 30 detik), ping gagal tetap selalu tampil.
 - Profil, format .nisa, dan pengaturan lama tidak berubah.
 
 # 2.4.49
