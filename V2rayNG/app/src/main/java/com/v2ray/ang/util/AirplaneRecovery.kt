@@ -34,8 +34,14 @@ object AirplaneRecovery {
     // dicoba lagi setelah jeda, tidak terkunci permanen. Hanya habisnya MAX_ATTEMPTS yang mengunci sampai ping pulih.
     private const val BLOCK_MS = 60_000L
 
+    // Setelah MAX_ATTEMPTS habis, kunci tidak permanen: dibuka lagi otomatis setelah jeda ini
+    // (server yang mati/reboot sering pulih sendiri, sedangkan ping baru berhasil kalau tunnel sudah naik).
+    private const val GIVE_UP_COOLDOWN_MS = 3 * 60_000L
+
     @Volatile private var busy = false
     @Volatile private var givenUp = false
+    @Volatile private var givenUpAt = 0L
+    @Volatile private var notified = false
     @Volatile private var blockedUntil = 0L
 
     private fun block() {
@@ -47,11 +53,24 @@ object AirplaneRecovery {
     /** Dipakai AutoPing: tidak memicu lagi selama pemulihan berjalan atau setelah menyerah. */
     fun isBusy(): Boolean = busy
 
-    fun isBusyOrGivenUp(): Boolean = busy || givenUp || System.currentTimeMillis() < blockedUntil
+    fun isBusyOrGivenUp(): Boolean = busy || givenUpActive() || System.currentTimeMillis() < blockedUntil
+
+    /** True jika sudah menyerah dan masa jeda belum habis; setelah jeda, kunci dibuka otomatis. */
+    private fun givenUpActive(): Boolean {
+        if (!givenUp) return false
+        if (System.currentTimeMillis() - givenUpAt >= GIVE_UP_COOLDOWN_MS) {
+            givenUp = false
+            TunnelLog.detail("Mode pesawat otomatis: masa jeda habis, dicoba lagi")
+            return false
+        }
+        return true
+    }
 
     /** Dipanggil AutoPing saat ping berhasil: kejadian macet dianggap selesai. */
     fun onHealthy() {
         givenUp = false
+        givenUpAt = 0L
+        notified = false
         blockedUntil = 0L
     }
 
@@ -121,16 +140,17 @@ object AirplaneRecovery {
     /** Mulai pemulihan di thread sendiri. Aman dipanggil berulang: diabaikan jika sedang berjalan. */
     @Synchronized
     fun start(context: Context, pingOk: () -> Boolean) {
-        if (busy || givenUp) return
+        if (busy || givenUpActive()) return
         val app = context.applicationContext
-        if (!isAssistantActive(app) && !hasRoot(app)) {
-            block()
-            TunnelLog.add("Mode pesawat otomatis: NISA belum dipilih sebagai aplikasi bantuan (Pengaturan > Auto on/off mode pesawat)")
-            return
-        }
         busy = true
+        // Cek root (menjalankan su) dilakukan di thread sendiri supaya loop Auto ping tidak tertahan
         thread(isDaemon = true, name = "nisa-airplane") {
             try {
+                if (!isAssistantActive(app) && !hasRoot(app)) {
+                    block()
+                    TunnelLog.add("Mode pesawat otomatis: NISA belum dipilih sebagai aplikasi bantuan (Pengaturan > Auto on/off mode pesawat)")
+                    return@thread
+                }
                 run(app, pingOk)
             } finally {
                 busy = false
@@ -177,6 +197,9 @@ object AirplaneRecovery {
             try { Thread.sleep(3_000) } catch (_: InterruptedException) { return }
             if (!CoreServiceManager.isRunning()) return
             if (SlowDnsManager.isActive()) SlowDnsManager.forceRestart()
+            // Akun SSH: helper SSH (jalur ke server) dijalankan ulang juga, karena reload core hanya
+            // me-restart Xray. Tanpa ini SSH yang sudah mati tetap mati walau sinyal sudah pulih.
+            SshManager.restartNow()
             CoreServiceManager.reconnectForRecovery()
 
             // Beri waktu tunnel naik, lalu uji ping
@@ -185,15 +208,20 @@ object AirplaneRecovery {
                 try { Thread.sleep(5_000) } catch (_: InterruptedException) { return }
                 if (pingOk()) {
                     TunnelLog.add("Koneksi pulih setelah mode pesawat ON/OFF")
-                    givenUp = false
+                    onHealthy()
                     return
                 }
             }
             try { Thread.sleep(RETRY_GAP_MS) } catch (_: InterruptedException) { return }
         }
         givenUp = true
-        TunnelLog.add("Mode pesawat otomatis berhenti: $MAX_ATTEMPTS percobaan belum memulihkan koneksi")
-        notifyGiveUp(context)
+        givenUpAt = System.currentTimeMillis()
+        TunnelLog.add("Mode pesawat otomatis jeda: $MAX_ATTEMPTS percobaan belum memulihkan koneksi, dicoba lagi ${GIVE_UP_COOLDOWN_MS / 60_000} menit lagi")
+        // Notifikasi cukup sekali per kejadian macet (tidak berulang tiap masa jeda)
+        if (!notified) {
+            notified = true
+            notifyGiveUp(context)
+        }
     }
 
     private fun notifyGiveUp(context: Context) {
