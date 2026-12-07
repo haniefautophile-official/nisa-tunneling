@@ -31,7 +31,7 @@ object SlowDnsUdpOptions {
         val summary: String,
         val warnings: List<String>,
         val qname: Int? = null,
-        val pool: Boolean = false,
+        val pool: Boolean = true,
     )
 
     private const val MAX_RESOLVERS = 8
@@ -149,8 +149,7 @@ object SlowDnsUdpOptions {
         }
 
         val pool = when (values["pool"]?.lowercase()) {
-            null -> false // standar: satu resolver sesuai kolom DNS, tanpa tambahan otomatis
-            "1", "true", "yes", "on", "auto" -> true
+            null, "1", "true", "yes", "on", "auto" -> true
             "0", "false", "no", "off" -> false
             else -> {
                 warnings += "pool=${values["pool"]} tidak valid, diabaikan"
