@@ -565,6 +565,37 @@ jobs:
           python3 /tmp/nisa-diag/apply.py . /tmp/nisa-diag
           gofmt -l turbotunnel vaydns-server || true
 
+      - name: Server - tipe query lain dijawab NODATA, bukan NXDOMAIN
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("vaydns-server/main.go")
+          s = p.read_text()
+          old = "\t\tresp, payload := responseFor(&query, domain)\n"
+          assert s.count(old) == 1, f"anchor responseFor muncul {s.count(old)}x"
+          new = old + (
+              "\t\t// NISA: query di bawah domain kita dengan tipe selain tipe tunnel (mis. NS/A dari QNAME\n"
+              "\t\t// minimization) dijawab NODATA (NOERROR kosong) langsung, bukan NXDOMAIN. NXDOMAIN membuat\n"
+              "\t\t// resolver menolak seluruh nama di bawahnya tanpa meneruskan query tunnel ke server.\n"
+              "\t\tif resp != nil && len(query.Question) == 1 && query.Question[0].Type != recordType &&\n"
+              "\t\t\tresp.Rcode() == dns.RcodeNameError {\n"
+              "\t\t\tif _, inDomain := query.Question[0].Name.TrimSuffix(domain); inDomain && query.Opcode() == 0 {\n"
+              "\t\t\t\tresp.Flags &^= 0x000f\n"
+              "\t\t\t\tif nb, werr := resp.WireFormat(); werr == nil {\n"
+              "\t\t\t\t\tdnsConn.WriteTo(nb, addr)\n"
+              "\t\t\t\t}\n"
+              "\t\t\t\tcontinue\n"
+              "\t\t\t}\n"
+              "\t\t}\n"
+          )
+          p.write_text(s.replace(old, new))
+          print("ok: server NODATA")
+          PY
+          gofmt -l -e vaydns-server || true
+
       - name: Kompilasi arm64-v8a dan armeabi-v7a
         working-directory: vaydns
         env:
