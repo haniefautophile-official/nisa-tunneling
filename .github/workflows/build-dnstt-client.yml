@@ -131,7 +131,7 @@ jobs:
               "\tcase dns.RRTypeCAA:\n\t\tpayload, err = dns.DecodeRDataCAA(answer.Data)\n", "client decode")
           PY
 
-      - name: Vendor dependensi (tanpa patch KCP)
+      - name: Patch KCP mode cepat
         working-directory: vaydns
         shell: bash
         run: |
@@ -139,6 +139,142 @@ jobs:
           go mod vendor
           test -f vendor/modules.txt
           grep -q '=> github.com/net2share/kcp-go/v5' vendor/modules.txt
+          python3 - <<'PY'
+          import pathlib, re
+
+          def insert_after_function(path, anchor, block):
+              p = pathlib.Path(path)
+              text = p.read_text()
+              n = text.count(anchor)
+              assert n == 1, f'{path}: anchor {anchor!r} muncul {n}x, harus 1'
+              start = text.index(anchor)
+              i = text.index('{', start)
+              depth = 0
+              while i < len(text):
+                  if text[i] == '{':
+                      depth += 1
+                  elif text[i] == '}':
+                      depth -= 1
+                      if depth == 0:
+                          break
+                  i += 1
+              assert depth == 0, f'{path}: kurung kurawal tidak seimbang'
+              end = i + 1
+              p.write_text(text[:end] + '\n\n' + block + text[end:])
+
+          kdir = 'vendor/github.com/xtaci/kcp-go/v5/'
+          assert 'SetRxMinRto' not in pathlib.Path(kdir + 'kcp.go').read_text(), 'kcp.go sudah dipatch'
+          insert_after_function(
+              kdir + 'kcp.go',
+              'func (kcp *KCP) NoDelay(',
+              '// SetRxMinRto menetapkan batas bawah RTO (ms).\n'
+              'func (kcp *KCP) SetRxMinRto(ms int) {\n'
+              '\tif ms < 10 {\n\t\tms = 10\n\t}\n'
+              '\tif ms > 1000 {\n\t\tms = 1000\n\t}\n'
+              '\tkcp.rx_minrto = uint32(ms)\n'
+              '}',
+          )
+
+          sess_text = pathlib.Path(kdir + 'sess.go').read_text()
+          m = re.search(r'func \((\w+) \*UDPSession\) SetNoDelay\(', sess_text)
+          assert m, 'sess.go: SetNoDelay tidak ditemukan'
+          recv = m.group(1)
+          assert 'SetRxMinRto' not in sess_text, 'sess.go sudah dipatch'
+          insert_after_function(
+              kdir + 'sess.go',
+              f'func ({recv} *UDPSession) SetNoDelay(',
+              '// SetRxMinRto meneruskan batas bawah RTO ke KCP.\n'
+              f'func ({recv} *UDPSession) SetRxMinRto(ms int) {{\n'
+              f'\t{recv}.mu.Lock()\n'
+              f'\t{recv}.kcp.SetRxMinRto(ms)\n'
+              f'\t{recv}.mu.Unlock()\n'
+              '}',
+          )
+
+          call_re = re.compile(r'\b(\w+)\.SetNoDelay\(([^()]*)\)')
+          files = []
+          for base in ('vaydns-client', 'client'):
+              root = pathlib.Path(base)
+              if not root.is_dir():
+                  continue
+              for p in sorted(root.rglob('*.go')):
+                  if 'SetNoDelay(' in p.read_text():
+                      files.append(p)
+          assert files, 'pemanggil SetNoDelay tidak ditemukan'
+
+          pkgs = set()
+          for p in files:
+              src = p.read_text()
+              assert 'SetRxMinRto' not in src, f'{p} sudah dipatch'
+              total = len(call_re.findall(src))
+              assert total >= 1, f'{p}: SetNoDelay tidak cocok pola'
+              out = []
+              for line in src.split('\n'):
+                  mm = call_re.search(line)
+                  if mm:
+                      ind = line[:len(line) - len(line.lstrip())]
+                      out.append(call_re.sub(lambda x: f'{x.group(1)}.SetNoDelay(1, 10, 2, 1)', line))
+                      out.append(f'{ind}{mm.group(1)}.SetACKNoDelay(true)')
+                      out.append(f'{ind}{mm.group(1)}.SetRxMinRto(rxMinRto())')
+                  else:
+                      out.append(line)
+              p.write_text('\n'.join(out))
+              pkgs.add(re.search(r'^package\s+(\w+)', src, re.M).group(1))
+              print(f'{p}: {total} pemanggil SetNoDelay dipatch')
+
+          assert len(pkgs) == 1, f'pemanggil tersebar di beberapa paket: {pkgs}'
+          helper = files[0].parent / 'kcp_rxminrto.go'
+          assert not helper.exists(), f'{helper} sudah ada'
+          helper.write_text(
+              f'package {pkgs.pop()}\n\n'
+              'import (\n\t"os"\n\t"strconv"\n)\n\n'
+              'const (\n\trxMinRtoDefault = 100\n\trxMinRtoMin     = 100\n\trxMinRtoMax     = 500\n)\n\n'
+              '// rxMinRto membaca NISA_KCP_RXMINRTO (ms), bawaan 100, dibatasi 100..500.\n'
+              'func rxMinRto() int {\n'
+              '\traw := os.Getenv("NISA_KCP_RXMINRTO")\n'
+              '\tif raw == "" {\n\t\treturn rxMinRtoDefault\n\t}\n'
+              '\tv, err := strconv.Atoi(raw)\n'
+              '\tif err != nil {\n\t\treturn rxMinRtoDefault\n\t}\n'
+              '\tif v < rxMinRtoMin {\n\t\treturn rxMinRtoMin\n\t}\n'
+              '\tif v > rxMinRtoMax {\n\t\treturn rxMinRtoMax\n\t}\n'
+              '\treturn v\n'
+              '}\n',
+          )
+          print(f'helper ditulis: {helper}')
+          PY
+
+      - name: Patch kecepatan (polling klien dan KCP server)
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re
+
+          def sub(path, old, new, label):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              n = s.count(old)
+              assert n == 1, f'{label}: {path} cocok {n}x, harus 1'
+              p.write_text(s.replace(old, new))
+              print('ok:', label)
+
+          # ---- klien: polling lebih rapat (bawaan 500ms naik gandaan sampai 10s saat idle) ----
+          p = pathlib.Path('client/dns.go')
+          s = p.read_text()
+          s, n1 = re.subn(r'initPollDelay(\s+)= 500 \* time\.Millisecond', r'initPollDelay\1= 100 * time.Millisecond', s)
+          s, n2 = re.subn(r'maxPollDelay(\s+)= 10 \* time\.Second', r'maxPollDelay\1= 1 * time.Second', s)
+          s, n3 = re.subn(r'pollDelayMultiplier(\s+)= 2\.0', r'pollDelayMultiplier\1= 1.5', s)
+          assert (n1, n2, n3) == (1, 1, 1), f'konstanta polling tidak cocok: {n1},{n2},{n3}'
+          p.write_text(s)
+          print('ok: polling klien 100ms..1s x1.5')
+
+          # ---- server: KCP mode cepat (bawaan: interval 100ms, nodelay mati, RTO digandakan) ----
+          sub('vaydns-server/main.go',
+              '\t\tconn.SetNoDelay(\n\t\t\t0, // default nodelay\n\t\t\t0, // default interval\n\t\t\t0, // default resend\n\t\t\t1, // nc=1 => congestion window off\n\t\t)\n',
+              '\t\tconn.SetNoDelay(1, 10, 2, 1)\n\t\tconn.SetACKNoDelay(true)\n\t\tconn.SetRxMinRto(100)\n',
+              'server KCP mode cepat')
+          PY
 
       - name: Multi-resolver UDP (bergantian per query, seperti HC)
         working-directory: vaydns
@@ -564,37 +700,6 @@ jobs:
           PY_APPLY
           python3 /tmp/nisa-diag/apply.py . /tmp/nisa-diag
           gofmt -l turbotunnel vaydns-server || true
-
-      - name: Server - tipe query lain dijawab NODATA, bukan NXDOMAIN
-        working-directory: vaydns
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import pathlib
-          p = pathlib.Path("vaydns-server/main.go")
-          s = p.read_text()
-          old = "\t\tresp, payload := responseFor(&query, domain)\n"
-          assert s.count(old) == 1, f"anchor responseFor muncul {s.count(old)}x"
-          new = old + (
-              "\t\t// NISA: query di bawah domain kita dengan tipe selain tipe tunnel (mis. NS/A dari QNAME\n"
-              "\t\t// minimization) dijawab NODATA (NOERROR kosong) langsung, bukan NXDOMAIN. NXDOMAIN membuat\n"
-              "\t\t// resolver menolak seluruh nama di bawahnya tanpa meneruskan query tunnel ke server.\n"
-              "\t\tif resp != nil && len(query.Question) == 1 && query.Question[0].Type != recordType &&\n"
-              "\t\t\tresp.Rcode() == dns.RcodeNameError {\n"
-              "\t\t\tif _, inDomain := query.Question[0].Name.TrimSuffix(domain); inDomain && query.Opcode() == 0 {\n"
-              "\t\t\t\tresp.Flags &^= 0x000f\n"
-              "\t\t\t\tif nb, werr := resp.WireFormat(); werr == nil {\n"
-              "\t\t\t\t\tdnsConn.WriteTo(nb, addr)\n"
-              "\t\t\t\t}\n"
-              "\t\t\t\tcontinue\n"
-              "\t\t\t}\n"
-              "\t\t}\n"
-          )
-          p.write_text(s.replace(old, new))
-          print("ok: server NODATA")
-          PY
-          gofmt -l -e vaydns-server || true
 
       - name: Kompilasi arm64-v8a dan armeabi-v7a
         working-directory: vaydns
