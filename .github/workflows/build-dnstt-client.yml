@@ -131,6 +131,15 @@ jobs:
               "\tcase dns.RRTypeCAA:\n\t\tpayload, err = dns.DecodeRDataCAA(answer.Data)\n", "client decode")
           PY
 
+      - name: Vendor dependensi (tanpa patch KCP)
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod vendor
+          test -f vendor/modules.txt
+          grep -q '=> github.com/net2share/kcp-go/v5' vendor/modules.txt
+
       - name: Multi-resolver UDP (bergantian per query, seperti HC)
         working-directory: vaydns
         shell: bash
