@@ -1,4 +1,5 @@
 package com.v2ray.ang.util
+
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -11,31 +12,58 @@ import kotlin.concurrent.thread
 
 /**
  * Pengelola klien SlowDNS (libdnstt.so = vaydns-client).
- * NISA_NETOPT_V1
+ *
+ * Klien membuka SOCKS/TCP lokal di 127.0.0.1:SLOW_DNS_LOCAL_PORT; Xray dan helper SSH
+ * menyambung ke port itu (lihat CoreOutboundBuilder dan SshManager).
+ *
+ * Mode wire:
+ *  - native VayDNS  (USE_DNSTT_COMPAT = false): -clientid-size NATIVE_CLIENT_ID_SIZE, overhead kecil.
+ *  - dnstt compat   (USE_DNSTT_COMPAT = true) : -dnstt-compat, overhead lebih besar.
+ * Server HARUS memakai mode dan clientid-size yang sama, kalau tidak jabat tangan gagal total.
  */
 object SlowDnsManager {
+    /** Port lokal tempat klien dnstt mendengarkan. */
     const val SLOW_DNS_LOCAL_PORT = 10899
+
+    /**
+     * true = format dnstt klasik (-dnstt-compat), cocok dengan server dnstt-server di produksi
+     * (dnstt-server-null di port 5300). false = format native VayDNS (server: tanpa
+     * -dnstt-compat, -clientid-size 2); jangan diaktifkan sebelum server diganti.
+     */
     const val USE_DNSTT_COMPAT = true
+
+    /** Harus sama dengan -clientid-size di server. */
     const val NATIVE_CLIENT_ID_SIZE = 2
+
     private const val DEFAULT_DOH = "https://1.1.1.1/dns-query"
+
+    /** Batas tunggu balasan per query UDP (bawaan klien 500ms; balasan yang telat dibuang). */
     private const val UDP_TIMEOUT = "2s"
+
+    /**
+     * Jeda ulang pembuatan sesi setelah jabat tangan gagal. Bawaan klien 1s lalu berlipat dua sampai 30s,
+     * ditambah 15s tunggu jabat tangan per percobaan: beberapa kegagalan berturut-turut = mati sekitar 2 menit.
+     */
     private const val RECONNECT_MIN = "500ms"
     private const val RECONNECT_MAX = "4s"
     private const val MAX_QNAME = 253
     private const val NATIVE_OVERHEAD = 45
     private const val COMPAT_OVERHEAD = 64
     private const val PUBKEY_FILE = "slowdns_server.pub"
+
+    /** Langkah -max-qname-len otomatis (selain default 0 dan lantai domain). */
+    private val QNAME_CANDIDATES = listOf(80, 70)
+
+    // Jabat tangan timeout berulang dalam jendela ini memicu turun satu langkah qname.
     private const val TIMEOUT_WINDOW_MS = 45_000L
     private const val TIMEOUTS_BEFORE_STEP = 3
+    // NISA: turun qname otomatis dimatikan. Daftar langkahnya [bawaan, lantai], jadi satu kali "timeout" di jalur lambat
+    // langsung melempar qname ke lantai (82) dan nilai itu diingat per jaringan: payload per query anjlok dan tetap rendah.
     private const val QNAME_STEPDOWN = false
-    
-    // Langkah 4: Satu koordinator restart. Penanda restartInProgress plus timestamp bersama.
-    @Volatile var restartInProgress: Boolean = false
-    @Volatile var restartTimestamp: Long = 0L
 
     private val tooSmall = Regex("(?i)too small \\(minimum")
     private val timeoutWords = Regex("(?i)(handshake|timed? ?out|timeout)")
-    
+
     private class Params(
         val context: Context,
         val domain: String,
@@ -46,13 +74,16 @@ object SlowDnsManager {
         fun sameAs(o: Params) =
             domain == o.domain && pubkey == o.pubkey && doh == o.doh && recordType == o.recordType
     }
-    
+
     private val lock = Any()
     @Volatile private var process: Process? = null
     private var params: Params? = null
     private var currentQname = 0
+    // true kalau pengguna menetapkan qname=... di kolom DNS: tidak ada turun otomatis.
     private var fixedQname = false
     private var gen = 0
+
+    // Type "Otomatis": langsung memakai tipe server Nexus (PREFERRED_TYPE), tanpa probe.
     private var autoMode = false
     private var autoCandidates: List<String> = emptyList()
     private var autoIndex = 0
@@ -60,32 +91,51 @@ object SlowDnsManager {
     private val learnedType = HashMap<String, String>()
     private const val AUTO_MAX_CANDIDATES = 4
     private const val AUTO_TIMEOUT_WINDOW_MS = 90_000L
-    
+
     private fun isAutoType(t: String): Boolean {
         val r = t.trim().lowercase()
         return r.isEmpty() || r == "otomatis" || r == "auto"
     }
-    
+
+    // Disimpan di memori per jaringan: qname yang berhasil dan batas yang ditolak klien (MTU terlalu kecil).
     private val learnedQname = HashMap<String, Int>()
     private val rejectedQname = HashMap<String, Int>()
 
+    // ---------------------------------------------------------------- logika qname (murni, bisa di-test)
+
     private fun cleanDomain(domain: String) = domain.trim().trimEnd('.')
-    
+
+    /**
+     * Batas bawah -max-qname-len supaya klien masih punya MTU yang cukup.
+     * Native: domain + 45 + clientid (dns.nisavpn.biz.id, clientid 2 -> 65, clientid 1 -> 64).
+     * Compat: domain + 64.
+     */
     fun qnameFloor(domain: String, compat: Boolean, clientIdSize: Int = NATIVE_CLIENT_ID_SIZE): Int {
         val len = cleanDomain(domain).length
         return if (compat) len + COMPAT_OVERHEAD else len + NATIVE_OVERHEAD + clientIdSize
     }
-    
+
+    /**
+     * Urutan nilai -max-qname-len yang dicoba, dari longgar ke ketat. 0 = bawaan klien (tanpa flag).
+     * Nilai di bawah lantai dibuang, lantainya sendiri jadi langkah terakhir.
+     * Domain yang terlalu panjang (lantai > 253) hanya punya langkah bawaan.
+     */
     fun qnameSteps(domain: String, compat: Boolean, clientIdSize: Int = NATIVE_CLIENT_ID_SIZE): List<Int> {
         val floor = qnameFloor(domain, compat, clientIdSize)
         if (floor > MAX_QNAME) return listOf(0)
-        return listOf(0) + listOf(80, 70).filter { it > floor } + floor
+        return listOf(0) + QNAME_CANDIDATES.filter { it > floor } + floor
     }
-    
+
+    /**
+     * Langkah berikutnya yang lebih ketat dari [current] (0 = bawaan) dan masih di atas [rejected]
+     * (nilai yang pernah ditolak klien; 0 = belum ada). Null kalau sudah tidak ada langkah lagi.
+     */
     fun nextQname(steps: List<Int>, current: Int, rejected: Int): Int? {
         val cur = if (current == 0) Int.MAX_VALUE else current
         return steps.filter { it != 0 && it < cur && it > rejected }.maxOrNull()
     }
+
+    // ---------------------------------------------------------------- siklus proses
 
     fun isActive(): Boolean = try {
         process?.isAlive == true
@@ -110,7 +160,13 @@ object SlowDnsManager {
         }
     }
 
+    /**
+     * Type "Otomatis": langsung jalankan klien dengan tipe server Nexus, tanpa probe dan tanpa fallback tipe.
+     */
     private fun startAutoLocked(p: Params) {
+        // Otomatis = langsung pakai tipe yang dilayani server Nexus, tanpa probe dan tanpa pindah tipe.
+        // Probe sebelumnya menambah jeda beberapa detik dan fallback ke tipe lain hanya membuang waktu
+        // karena server tidak melayani tipe itu. Log sengaja tidak menyebut nama tipe.
         autoCandidates = listOf(SlowDnsTypeProbe.PREFERRED_TYPE)
         autoIndex = 0
         currentType = autoCandidates[0]
@@ -123,13 +179,21 @@ object SlowDnsManager {
 
     private fun stopLocked() {
         gen++
-        try { process?.destroy() } catch (_: Exception) { }
+        try {
+            process?.destroy()
+        } catch (_: Exception) {
+        }
         process = null
         params = null
     }
 
+    /** Maksimal resolver bergantian (alamat yang diisi + DNS operator). */
     private const val POOL_MAX = 4
 
+    /**
+     * DNS operator dari jaringan aktif non-VPN (IPv4 publik saja). Hanya dari satu jaringan supaya
+     * DNS WiFi dan seluler tidak tercampur. Kosong kalau tidak terbaca.
+     */
     @Suppress("DEPRECATION")
     private fun operatorDns(context: Context): List<String> = try {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -157,23 +221,27 @@ object SlowDnsManager {
         "unknown"
     }
 
+    // ---------------------------------------------------------------- uji resolver otomatis
+
     private const val PROBE_COUNT = 6
     private const val PROBE_GAP_MS = 120L
     private const val PROBE_TIMEOUT_MS = 1500
     private const val PROBE_MIN_OK = 4
     private val probeCache = HashMap<String, List<String>>()
+
     private class ProbeResult(val addr: String, val replies: Int, val medianMs: Long)
-    
+
     private fun probeQtype(): Int = when (SlowDnsTypeProbe.PREFERRED_TYPE.lowercase()) {
         "aaaa" -> 28
         "txt" -> 16
         else -> 65
     }
 
+    /** Satu paket query DNS ke "<acak>.<domain>" supaya resolver meneruskannya ke server tunnel. */
     private fun buildProbe(id: Int, domain: String, qtype: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         out.write(id shr 8); out.write(id and 0xff)
-        out.write(0x01); out.write(0x00)
+        out.write(0x01); out.write(0x00) // RD
         out.write(0); out.write(1); out.write(0); out.write(0); out.write(0); out.write(0); out.write(0); out.write(0)
         val label = java.lang.Long.toHexString(java.util.Random().nextLong() and 0xffffffffffL)
         for (l in listOf(label) + domain.split('.').filter { it.isNotEmpty() }) {
@@ -221,8 +289,14 @@ object SlowDnsManager {
         return ProbeResult(addr, rtts.size, if (rtts.isEmpty()) Long.MAX_VALUE else rtts[rtts.size / 2])
     }
 
+    /**
+     * Uji tiap resolver kandidat (alamat yang diisi + DNS operator) dengan beberapa query ke domain tunnel,
+     * lalu pakai hanya yang membalas lengkap dan tidak jauh lebih lambat dari yang tercepat. Resolver yang
+     * menjatuhkan paket (misalnya DNS umum yang diblok operator) dibuang otomatis. Hasil disimpan per jaringan,
+     * jadi sambung ulang tidak mengulang uji. Kalau tidak ada yang lolos, pakai alamat yang diisi saja.
+     */
     private fun pickHealthyResolvers(p: Params, candidates: List<String>, typed: List<String>): List<String> {
-        val cacheKey = key(p) + "|" + candidates.joinToString(", ")
+        val cacheKey = key(p) + "|" + candidates.joinToString(",")
         synchronized(probeCache) { probeCache[cacheKey]?.let { return it } }
         val qtype = probeQtype()
         val results = java.util.Collections.synchronizedList(ArrayList<ProbeResult>())
@@ -242,7 +316,7 @@ object SlowDnsManager {
             val best = good.first().medianMs
             good.filter { it.medianMs <= maxOf(best * 3, best + 400) }.map { it.addr }.take(POOL_MAX)
         }
-        val summary = candidates.joinToString("  ") { a ->
+        val summary = candidates.joinToString(" ") { a ->
             val r = done.firstOrNull { it.addr == a }
             if (r == null || r.replies < PROBE_MIN_OK) "${a.removeSuffix(":53")} gagal" else "${a.removeSuffix(":53")} ${r.medianMs}ms"
         }
@@ -252,8 +326,6 @@ object SlowDnsManager {
     }
 
     private fun key(p: Params) = p.domain + "|" + networkKey(p.context)
-    
-    @Volatile private var launchedAt = 0L
 
     private fun launchLocked(p: Params) {
         launchedAt = System.currentTimeMillis()
@@ -263,6 +335,7 @@ object SlowDnsManager {
             params = null
             return
         }
+
         val pubFile = File(p.context.filesDir, PUBKEY_FILE)
         try {
             val asPath = File(p.pubkey)
@@ -276,6 +349,7 @@ object SlowDnsManager {
             params = null
             return
         }
+
         val cmd = mutableListOf(binary.absolutePath)
         fixedQname = false
         var qnameOverride: Int? = null
@@ -284,9 +358,11 @@ object SlowDnsManager {
             p.doh.startsWith("http", ignoreCase = true) -> cmd += listOf("-doh", p.doh)
             p.doh.startsWith("tls://", ignoreCase = true) -> cmd += listOf("-dot", p.doh.substring(6))
             else -> {
+                // Mode UDP: "alamat[:port]" boleh diikuti "|rps=..,workers=..,timeout=..,shared=1" (lihat SlowDnsUdpOptions).
                 val udp = SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT)
                 udp.warnings.forEach { TunnelLog.add("SlowDNS: $it") }
                 var resolvers = SlowDnsUdpOptions.resolverList(udp.address)
+                // Satu alamat saja + pool aktif: tambahkan DNS operator supaya query bergantian antar resolver.
                 if (resolvers.size == 1 && udp.pool) {
                     val extra = operatorDns(p.context).map { "$it:53" }.filter { it !in resolvers }
                     val candidates = (resolvers + extra).take(POOL_MAX)
@@ -317,13 +393,18 @@ object SlowDnsManager {
             currentQname = q
         }
         if (currentQname > 0) cmd += listOf("-max-qname-len", currentQname.toString())
+
         TunnelLog.detail(
             "SlowDNS: ${p.domain} mode=${if (USE_DNSTT_COMPAT) "compat" else "native"} " +
                 "qname=${if (currentQname == 0) "default" else currentQname.toString()} lantai=$floor"
         )
+
         try {
             val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-            pb.environment()["SSL_CERT_DIR"] = "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
+            // libdnstt dibangun GOOS=linux, jadi Go tidak tahu folder CA Android -> DoH gagal "x509: unknown authority".
+            // Tunjukkan folder CA sistem Android (Android 14+ di /apex, versi lama di /system; yang tidak ada diabaikan).
+            pb.environment()["SSL_CERT_DIR"] =
+                "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
             val pr = pb.start()
             process = pr
             val myGen = gen
@@ -335,11 +416,17 @@ object SlowDnsManager {
         }
     }
 
-    private val dnsttStreamNoise = Regex("msg=\"stream \\S+ (ready|closed|end|done)\"")
-    private val dnsttFields = Regex("level=(\\w+) msg=\"(.*)\"\\s*$")
+    // Baris dnstt yang hanya bising: tiap stream (tiap koneksi aplikasi) mencetak "stream ... ready/closed".
+    private val dnsttStreamNoise = Regex("""msg="stream \S+ (ready|closed|end|done)""")
+    private val dnsttFields = Regex("""level=(\w+) msg="(.*)"\s*$""")
     private val dnsttUnreachable = Regex("(?i)network is unreachable")
     @Volatile private var lastUnreachableLog = 0L
 
+    /**
+     * Rapikan satu baris keluaran dnstt untuk tab LOG: buang baris stream, buang cap waktu bawaan dnstt
+     * (log sudah punya jam sendiri) dan awalan level info; error jaringan yang berulang tiap detik
+     * ("network is unreachable") dicatat paling sering sekali per 15 detik. Null = jangan dicatat.
+     */
     private fun tidyDnsttLine(line: String): String? {
         if (dnsttStreamNoise.containsMatchIn(line)) return null
         if (dnsttUnreachable.containsMatchIn(line)) {
@@ -354,6 +441,7 @@ object SlowDnsManager {
         return if (level == "info") msg else "$level: $msg"
     }
 
+    /** Baca keluaran klien: teruskan ke log, kenali penolakan MTU dan timeout jabat tangan berulang. */
     private fun watch(pr: Process, myGen: Int, p: Params) {
         val startedAt = System.currentTimeMillis()
         var timeouts = 0
@@ -376,6 +464,7 @@ object SlowDnsManager {
         }
     }
 
+    /** Klien menolak qname sekarang (MTU terlalu kecil): ingat batasnya dan kembali ke bawaan. */
     private fun onTooSmall(myGen: Int, p: Params) {
         synchronized(lock) {
             if (myGen != gen) return
@@ -395,6 +484,7 @@ object SlowDnsManager {
         synchronized(lock) {
             if (myGen != gen) return
             if (autoMode && autoIndex + 1 < autoCandidates.size) {
+                // Type Otomatis: tipe ini tidak berhasil jabat tangan, coba tipe berikutnya.
                 autoIndex++
                 currentType = autoCandidates[autoIndex]
                 learnedType[key(p)] = currentType
@@ -424,60 +514,83 @@ object SlowDnsManager {
 
     @Volatile private var lastWatchdogRestart = 0L
 
-    // Langkah 3 & 4: Gerbang transfer aktif + Koordinator restart tunggal
+    // NISA_RESTART_COORD: satu penanda restart untuk semua jalur (restartStale, forceRestart, stepDown, onTooSmall,
+    // AirplaneRecovery). Diisi di relaunchLocked(), jadi tidak ada jalur yang terlewat.
+    private const val RESTART_SETTLE_MS = 5_000L
+
+    /** Waktu relaunch dnstt terakhir (0 = belum pernah). */
+    @Volatile
+    var lastRestartAt: Long = 0L
+        private set
+
+    /** True dari relaunch dnstt sampai [RESTART_SETTLE_MS] sesudahnya: dnstt baru belum boleh dibunuh atau ditimpa. */
+    val restartInProgress: Boolean
+        get() {
+            val t = lastRestartAt
+            return t != 0L && System.currentTimeMillis() - t < RESTART_SETTLE_MS
+        }
+
+    /** dnstt hidup dan masa restart sudah lewat. */
+    fun isReady(): Boolean = isActive() && !restartInProgress
+
+    /** Tunggu sampai [isReady] atau [maxMs] habis. False bila waktu habis atau thread diinterupsi. */
+    fun awaitReady(maxMs: Long): Boolean {
+        val end = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() < end) {
+            if (isReady()) return true
+            try { Thread.sleep(250) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); return false }
+        }
+        return isReady()
+    }
+    @Volatile private var launchedAt = 0L
+
+    /**
+     * Watchdog: dipanggil AutoPing saat ping gagal berturut-turut. Memulai ulang proses dnstt dengan
+     * qname/tipe yang sama; proses baru memakai port sumber UDP baru, jadi pemetaan NAT yang basi terlepas.
+     * Jeda minimal 60 detik antar restart supaya tidak berputar-putar.
+     */
     fun restartStale(): Boolean {
         synchronized(lock) {
             val p = params ?: return false
             if (!isActive()) return false
             val now = System.currentTimeMillis()
+            // Masa tenggang: jabat tangan Noise dan login SSH lewat tunnel DNS butuh belasan detik; ping yang
+            // gagal di masa itu belum berarti tunnel macet, jadi jangan dimulai ulang.
             if (now - launchedAt < 60_000L) return false
             if (now - lastWatchdogRestart < 60_000L) return false
-
-            // Langkah 3: Tolak restart bila ada data mengalir dalam 10 dtk terakhir
-            if (now - NisaTraffic.lastTrafficAt < 10_000L) {
-                return false
-            }
-
-            // Langkah 4: Cek koordinator
+            // NISA_TRAFFIC_GATE: ada data mengalir (mis. video): ping gagal di sini karena jalur penuh, bukan karena
+            // dnstt mati. Memulai ulang akan memutus transfer itu. Coba lagi di putaran ping berikutnya.
+            if (NisaTraffic.recentlyActive()) return false
+            // NISA_RESTART_COORD: restart lain baru saja jalan, biarkan dnstt itu naik dulu
             if (restartInProgress) return false
-            restartInProgress = true
-            restartTimestamp = now
-
-            try {
-                TunnelLog.add("SlowDNS: ping gagal berulang, dnstt dimulai ulang (port sumber baru)")
-                relaunchLocked(p, currentQname)
-                lastWatchdogRestart = now
-                return true
-            } finally {
-                restartInProgress = false
-            }
+            lastWatchdogRestart = now
+            TunnelLog.add("SlowDNS: ping gagal berulang, dnstt dimulai ulang (port sumber baru)")
+            relaunchLocked(p, currentQname)
+            return true
         }
     }
 
+    /** Mulai ulang dnstt tanpa masa tenggang (dipakai pemulihan mode pesawat: socket UDP lama sudah mati). */
     fun forceRestart(): Boolean {
         synchronized(lock) {
             val p = params ?: return false
             if (!isActive()) return false
-
-            // Langkah 4: Cek koordinator
+            // NISA_RESTART_COORD: dnstt baru saja dimulai ulang jalur lain, jangan ditimpa lagi
             if (restartInProgress) return false
-            restartInProgress = true
-            restartTimestamp = System.currentTimeMillis()
-
-            try {
-                TunnelLog.add("SlowDNS: dnstt dimulai ulang setelah mode pesawat")
-                relaunchLocked(p, currentQname)
-                lastWatchdogRestart = System.currentTimeMillis()
-                return true
-            } finally {
-                restartInProgress = false
-            }
+            lastWatchdogRestart = System.currentTimeMillis()
+            TunnelLog.add("SlowDNS: dnstt dimulai ulang setelah mode pesawat")
+            relaunchLocked(p, currentQname)
+            return true
         }
     }
 
     private fun relaunchLocked(p: Params, qname: Int) {
+        lastRestartAt = System.currentTimeMillis() // NISA_RESTART_COORD
         gen++
-        try { process?.destroy() } catch (_: Exception) { }
+        try {
+            process?.destroy()
+        } catch (_: Exception) {
+        }
         process = null
         currentQname = qname
         params = p
