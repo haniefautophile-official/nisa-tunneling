@@ -38,7 +38,7 @@ object SlowDnsManager {
     private const val DEFAULT_DOH = "https://1.1.1.1/dns-query"
 
     /** Batas tunggu balasan per query UDP (bawaan klien 500ms; balasan yang telat dibuang). */
-    private const val UDP_TIMEOUT = "500ms"
+    private const val UDP_TIMEOUT = "2s"
 
     /**
      * Jeda ulang pembuatan sesi setelah jabat tangan gagal. Bawaan klien 1s lalu berlipat dua sampai 30s,
