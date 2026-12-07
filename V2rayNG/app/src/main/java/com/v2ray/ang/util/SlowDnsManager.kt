@@ -57,6 +57,9 @@ object SlowDnsManager {
     // Jabat tangan timeout berulang dalam jendela ini memicu turun satu langkah qname.
     private const val TIMEOUT_WINDOW_MS = 45_000L
     private const val TIMEOUTS_BEFORE_STEP = 3
+    // NISA: turun qname otomatis dimatikan. Daftar langkahnya [bawaan, lantai], jadi satu kali "timeout" di jalur lambat
+    // langsung melempar qname ke lantai (82) dan nilai itu diingat per jaringan: payload per query anjlok dan tetap rendah.
+    private const val QNAME_STEPDOWN = false
 
     private val tooSmall = Regex("(?i)too small \\(minimum")
     private val timeoutWords = Regex("(?i)(handshake|timed? ?out|timeout)")
@@ -489,7 +492,7 @@ object SlowDnsManager {
                 relaunchLocked(p, currentQname)
                 return
             }
-            if (fixedQname) return
+            if (fixedQname || !QNAME_STEPDOWN) return
             val k = key(p)
             val steps = qnameSteps(p.domain, USE_DNSTT_COMPAT, NATIVE_CLIENT_ID_SIZE)
             val next = nextQname(steps, currentQname, rejectedQname[k] ?: 0) ?: run {
