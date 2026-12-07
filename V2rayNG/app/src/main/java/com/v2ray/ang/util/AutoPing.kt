@@ -7,36 +7,40 @@ import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.locks.ReentrantLock
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.thread
-import kotlin.concurrent.withLock
 
 /**
- * Auto ping global (semua protokol): selama core jalan, ping berkala lewat SOCKS5 lokal Xray.
- * NISA_PING_KEEP
- * NISA_PERF_V1
+ * Auto ping global (semua protokol): selama core jalan, ping berkala lewat SOCKS5 lokal Xray,
+ * jadi yang diukur adalah protokol/profil yang sedang aktif. Hasil masuk ke tab LOG.
+ * Juga menyalin peringatan/error dari log core (Xray) ke tab LOG.
+ * Pengaturan: Pengaturan > Advanced Settings > Auto ping.
  */
 object AutoPing {
     const val KEY_ENABLED = "pref_nisa_ping_enabled"
     const val KEY_URL = "pref_nisa_ping_url"
     const val KEY_INTERVAL = "pref_nisa_ping_interval"
+    // Bawaan seperti HTTP Custom: www.google.com, balasan 204. Tujuan lain (mis. dns.google) membalas 200.
     private const val DEFAULT_URL = "http://www.google.com/generate_204"
     private const val DEFAULT_INTERVAL = 1
+    // SlowDNS: bila ping gagal terus selama ini, mode pesawat tetap dijalankan walau tahap restart dnstt
+    // tidak pernah sempat jalan (dnstt yang terus relaunch membuat masa tenggang 60 detik tak pernah habis).
     private const val SLOWDNS_STUCK_MS = 75_000L
 
-    @Volatile private var generation = 0
-    @Volatile private var appContext: Context? = null
+    @Volatile
+    private var generation = 0
+    @Volatile
+    private var appContext: Context? = null
     private var logcatProcess: Process? = null
 
-    @Volatile private var lastCoreError: String = ""
-    @Volatile private var lastCoreErrorAt: Long = 0L
+    // NISA_CORE_ERR_V1: penyebab asli kegagalan dari log core, untuk toast tes koneksi
+    @Volatile
+    private var lastCoreError: String = ""
+    @Volatile
+    private var lastCoreErrorAt: Long = 0L
 
-    // Langkah 2: Single-flight lock
-    private val keepLock = ReentrantLock()
-    @Volatile private var isPinging = false
-
+    /** Baris [Error] terakhir dari core (maks 30 detik lalu). Null jika tidak ada / log core disembunyikan. */
     fun recentCoreError(): String? =
         if (lastCoreError.isNotEmpty() && System.currentTimeMillis() - lastCoreErrorAt < 30_000) lastCoreError else null
 
@@ -46,6 +50,7 @@ object AutoPing {
         appContext = context.applicationContext
         generation++
         val gen = generation
+        // Akun terkunci: log core bisa memuat alamat server, jadi tidak disalin ke tab LOG
         if (hideCoreLog) {
             try { logcatProcess?.destroy() } catch (_: Exception) { }
             logcatProcess = null
@@ -55,36 +60,35 @@ object AutoPing {
         thread(isDaemon = true, name = "auto-ping") { loop(gen) }
     }
 
-    @Volatile private var verifyGen = 0
+    @Volatile
+    private var verifyGen = 0
+
+    // Log detail menyala: baris [Info] core yang menyangkut kegagalan juga disalin ke tab LOG
     private val infoWords = Regex("(?i)(fail|error|closed|reject|refus|reset|timeout|eof|handshake|certificate|websocket|bad status|invalid|context)")
 
-    // Langkah 2: Arahkan verify() ke pingKeep di bawah keepLock. Hanya satu ping berjalan.
+    /**
+     * Verifikasi koneksi: "Tersambung" hanya dicatat kalau ping lewat tunnel benar-benar berhasil.
+     * Kalau gagal semua percobaan, log menyatakan terhubung ke server tapi internet tidak lewat.
+     * Berjalan walau Auto ping dimatikan; tidak ikut generasi start/stop supaya aman dipanggil dari SSH.
+     */
     fun verify() {
-        keepLock.withLock {
-            if (isPinging) return // Single-flight: abaikan jika sudah ada proses ping aktif
-            isPinging = true
-        }
-        
-        try {
-            val g = ++verifyGen
-            thread(isDaemon = true, name = "nisa-verify") {
-                if (!pause(1500)) return@thread
-                val tries = if (SlowDnsManager.isActive()) 6 else 4
-                val gap = if (SlowDnsManager.isActive()) 6000L else 3000L
-                repeat(tries) { i ->
-                    if (g != verifyGen) return@thread
-                    if (ping(currentUrl())) {
-                        TunnelLog.add("Tersambung")
-                        return@thread
-                    }
-                    if (i < tries - 1 && !pause(gap)) return@thread
+        val g = ++verifyGen
+        thread(isDaemon = true, name = "nisa-verify") {
+            if (!pause(1500)) return@thread
+            // Tunnel SlowDNS lambat (tiap permintaan butuh beberapa detik): beri percobaan dan jeda lebih longgar
+            val tries = if (SlowDnsManager.isActive()) 6 else 4
+            val gap = if (SlowDnsManager.isActive()) 6000L else 3000L
+            repeat(tries) { i ->
+                if (g != verifyGen) return@thread
+                if (pingKeep(currentUrl())) { // NISA_SINGLE_FLIGHT
+                    TunnelLog.add("Tersambung")
+                    return@thread
                 }
-                if (g == verifyGen) {
-                    TunnelLog.add("Terhubung ke server, tapi internet tidak lewat tunnel (tes gagal $tries kali)")
-                }
+                if (i < tries - 1 && !pause(gap)) return@thread
             }
-        } finally {
-            keepLock.withLock { isPinging = false }
+            if (g == verifyGen) {
+                TunnelLog.add("Terhubung ke server, tapi internet tidak lewat tunnel (tes gagal $tries kali)")
+            }
         }
     }
 
@@ -92,29 +96,22 @@ object AutoPing {
     fun stop() {
         verifyGen++
         generation++
+        closeKeep()
         try { logcatProcess?.destroy() } catch (_: Exception) { }
         logcatProcess = null
     }
 
-    // Langkah 2: Arahkan testOnce() ke bawah keepLock untuk single-flight
-    fun testOnce(url: String): Boolean {
-        return keepLock.withLock {
-            if (isPinging) return false // Single-flight
-            isPinging = true
-            try {
-                ping(url)
-            } finally {
-                isPinging = false
-            }
-        }
-    }
+    /** Satu kali ping lewat SOCKS lokal Xray (dipakai ServerProbe), hasil masuk ke tab LOG. */
+    fun testOnce(url: String): Boolean = pingKeep(url) // NISA_SINGLE_FLIGHT: satu ping saja di seluruh aplikasi (keepLock)
 
+    /** URL tujuan ping yang dipilih pengguna (kosong = bawaan). */
     fun currentUrl(): String =
         MmkvManager.decodeSettingsString(KEY_URL, DEFAULT_URL)?.trim().orEmpty().ifEmpty { DEFAULT_URL }
             .let { if (it.contains("gstatic", true)) DEFAULT_URL else it }
 
+    // NISA_PERF_V1: hasil dalam milidetik. Kolom pengguna (detik) dipakai apa adanya; kosong = 100 ms (0,1 dtk), semua protokol.
     private fun currentInterval(): Int =
-        (MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.toIntOrNull() ?: DEFAULT_INTERVAL).coerceIn(1, 3600)
+        (MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.toIntOrNull()?.coerceIn(1, 3600)?.times(1000)) ?: 100
 
     private fun hostOf(url: String): String = try { URL(url).host } catch (_: Exception) { url }
 
@@ -144,14 +141,14 @@ object AutoPing {
             val url = currentUrl()
             val interval = currentInterval()
             if (!wasEnabled || url != lastUrl || interval != lastInterval) {
-                TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval}s")
+                TunnelLog.detail("Ping ke ${hostOf(url)} tiap ${interval} ms")
                 wasEnabled = true
                 lastUrl = url
                 lastInterval = interval
                 fails = 0
                 failStart = 0L
             }
-            if (ping(url)) {
+            if (pingKeep(url)) { // NISA_PING_KEEP
                 fails = 0
                 dnsRestarted = false
                 failStart = 0L
@@ -161,21 +158,29 @@ object AutoPing {
                 if (failStart == 0L) failStart = System.currentTimeMillis()
             }
             if (fails == 3) TunnelLog.add("Ping gagal 3 kali berturut-turut, koneksi mungkin terputus")
+            // Selama pemulihan mode pesawat berjalan, restart dnstt diatur oleh AirplaneRecovery
             if (fails >= 3 && !AirplaneRecovery.isBusy()) {
                 if (SlowDnsManager.restartStale()) {
+                    // Tahap 1 (SlowDNS): dnstt sudah dimulai ulang, beri kesempatan sebelum mode pesawat
                     fails = 0
                     dnsRestarted = true
                 } else if (AirplaneRecovery.isEnabled() && !AirplaneRecovery.isBusyOrGivenUp() &&
-                    (!SlowDnsManager.isActive() || dnsRestarted || System.currentTimeMillis() - failStart >= SLOWDNS_STUCK_MS)
+                    !NisaTraffic.recentlyActive() && !SlowDnsManager.restartInProgress && // NISA_TRAFFIC_GATE: restart ditolak karena transfer aktif / restart berjalan; jangan naik ke mode pesawat
+                    (!SlowDnsManager.isActive() || dnsRestarted ||
+                        System.currentTimeMillis() - failStart >= SLOWDNS_STUCK_MS)
                 ) {
+                    // Tahap 2: Trojan langsung ke sini; SlowDNS setelah dnstt dimulai ulang tapi masih macet
                     appContext?.let { AirplaneRecovery.start(it) { testOnce(currentUrl()) } }
                     fails = 0
                 }
             }
+            // Tunggu per detik supaya perubahan tujuan/interval di pengaturan langsung berlaku
+            // NISA_PERF_V1: interval dalam milidetik, dicek tiap 100 ms
             var waited = 0
             while (waited < interval && gen == generation) {
-                if (!pause(1000)) return
-                waited++
+                val step = minOf(100, interval - waited)
+                if (!pause(step.toLong())) return
+                waited += step
                 if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false) || currentUrl() != url) break
             }
         }
@@ -192,8 +197,11 @@ object AutoPing {
         return buf
     }
 
+    /** GET lewat SOCKS5 lokal Xray (mendukung tanpa auth dan user/pass). */
     private fun ping(rawUrl: String): Boolean {
         var socks: Socket? = null
+        // Lewat SlowDNS: TLS butuh banyak bolak-balik (tiap kali beberapa detik), jadi ping memakai HTTP biasa
+        // dan batas baca diperpanjang. Balasan 301/302 dari http://dns.google tetap dihitung berhasil.
         val slow = SlowDnsManager.isActive()
         val urlStr = if (slow && rawUrl.startsWith("https://", ignoreCase = true)) "http://" + rawUrl.substring(8) else rawUrl
         val readTimeout = if (slow) 40_000 else 10_000
@@ -268,6 +276,7 @@ object AutoPing {
             val ms = (System.nanoTime() - t0) / 1_000_000
             val code = status.split(" ").getOrNull(1) ?: "?"
             val ok = (code.toIntOrNull() ?: 0) in 200..399
+            // Format seperti HTTP Custom: "Ping 204 OK (55ms)"
             TunnelLog.add(if (ok) "Ping $code OK (${ms}ms)" else "Ping $code (${ms}ms)")
             ok
         } catch (e: Exception) {
@@ -278,6 +287,170 @@ object AutoPing {
         }
     }
 
+    // NISA_PING_KEEP: ping berkala memakai satu koneksi SOCKS/HTTP yang tetap terbuka lewat tunnel.
+    // Sebelumnya tiap ping membuka koneksi baru (SOCKS + TCP + buka kanal SSH) jadi angkanya 2-3x lipat RTT sebenarnya.
+    // Sekarang hanya ping pertama (atau sesudah koneksi putus) yang menyertakan waktu membuka koneksi.
+    private val keepLock = Any()
+    @Volatile
+    private var lastOkLogAt = 0L // NISA_PERF_V1
+    @Volatile
+    private var keepSock: Socket? = null
+    @Volatile
+    private var keepKey = ""
+
+    private fun closeKeep() {
+        try { keepSock?.close() } catch (_: Exception) { }
+        keepSock = null
+        keepKey = ""
+    }
+
+    private fun openConn(host: String, port: Int, https: Boolean, readTimeout: Int): Socket {
+        val s = Socket()
+        try {
+            s.tcpNoDelay = true
+            s.connect(InetSocketAddress("127.0.0.1", SettingsManager.getSocksPort()), 5000)
+            s.soTimeout = readTimeout
+            val input = s.getInputStream()
+            val output = s.getOutputStream()
+            val user = SettingsManager.getSocksUsername()
+            val pass = SettingsManager.getSocksPassword()
+            val useAuth = user != null && pass != null
+            output.write(if (useAuth) byteArrayOf(5, 2, 0, 2) else byteArrayOf(5, 1, 0))
+            output.flush()
+            val greeting = readN(input, 2)
+            if (greeting[0].toInt() != 5) error("balasan SOCKS tidak valid")
+            when (greeting[1].toInt()) {
+                0 -> {}
+                2 -> {
+                    if (!useAuth) error("SOCKS minta autentikasi")
+                    val ub = user!!.toByteArray()
+                    val pb = pass!!.toByteArray()
+                    output.write(byteArrayOf(1, ub.size.toByte()) + ub + byteArrayOf(pb.size.toByte()) + pb)
+                    output.flush()
+                    if (readN(input, 2)[1].toInt() != 0) error("autentikasi SOCKS ditolak")
+                }
+                else -> error("metode SOCKS tidak didukung")
+            }
+            val hb = host.toByteArray()
+            output.write(byteArrayOf(5, 1, 0, 3, hb.size.toByte()) + hb + byteArrayOf((port shr 8).toByte(), port.toByte()))
+            output.flush()
+            val head = readN(input, 4)
+            if (head[1].toInt() != 0) error("CONNECT ditolak (kode ${head[1].toInt()})")
+            val skip = when (head[3].toInt()) {
+                1 -> 6
+                4 -> 18
+                3 -> (readN(input, 1)[0].toInt() and 0xFF) + 2
+                else -> 6
+            }
+            readN(input, skip)
+            if (https) {
+                val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                    .createSocket(s, host, port, true) as SSLSocket
+                ssl.soTimeout = readTimeout
+                ssl.startHandshake()
+                return ssl
+            }
+            return s
+        } catch (e: Exception) {
+            try { s.close() } catch (_: Exception) { }
+            throw e
+        }
+    }
+
+    private fun readHeaders(input: InputStream): String {
+        val sb = StringBuilder()
+        while (sb.length < 8192) {
+            val b = input.read()
+            if (b < 0) throw java.io.EOFException("koneksi ditutup")
+            sb.append(b.toChar())
+            if (sb.length >= 4 && sb.endsWith("\r\n\r\n")) return sb.toString()
+        }
+        throw java.io.IOException("header terlalu panjang")
+    }
+
+    /** Ping lewat koneksi yang dipertahankan. Jika koneksi lama sudah mati, otomatis coba sekali lagi dengan koneksi baru. */
+    private fun pingKeep(rawUrl: String): Boolean = synchronized(keepLock) {
+        val slow = SlowDnsManager.isActive()
+        val urlStr = if (slow && rawUrl.startsWith("https://", ignoreCase = true)) "http://" + rawUrl.substring(8) else rawUrl
+        val readTimeout = if (slow) 40_000 else 10_000
+        val u = try { URL(urlStr) } catch (e: Exception) {
+            TunnelLog.add("Ping gagal (${shortReason(e)})")
+            return@synchronized false
+        }
+        val host = u.host
+        val https = u.protocol.equals("https", ignoreCase = true)
+        val port = if (u.port > 0) u.port else if (https) 443 else 80
+        val path = if (u.file.isNullOrEmpty()) "/" else u.file
+        val key = "$host:$port:$https"
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
+            var fresh = true
+            try {
+                val t0 = System.nanoTime()
+                var conn = keepSock
+                if (conn != null && keepKey == key && !conn.isClosed) {
+                    fresh = false
+                } else {
+                    closeKeep()
+                    conn = openConn(host, port, https, readTimeout)
+                    keepSock = conn
+                    keepKey = key
+                }
+                conn.soTimeout = readTimeout
+                val out = conn.getOutputStream()
+                out.write("GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: NISA-ping\r\nConnection: keep-alive\r\n\r\n".toByteArray())
+                out.flush()
+                val input = conn.getInputStream()
+                val hdr = readHeaders(input)
+                val ms = (System.nanoTime() - t0) / 1_000_000
+                val status = hdr.substringBefore("\r\n")
+                if (!status.startsWith("HTTP/")) {
+                    TunnelLog.add("Ping gagal (tunnel tidak membalas)")
+                    closeKeep()
+                    return@synchronized false
+                }
+                val code = status.split(" ").getOrNull(1) ?: "?"
+                val lower = hdr.lowercase()
+                // Habiskan isi balasan supaya koneksi bisa dipakai lagi; kalau tidak bisa, tutup saja
+                var reusable = !lower.contains("connection: close")
+                val codeInt = code.toIntOrNull() ?: 0
+                if (codeInt != 204 && codeInt != 304) {
+                    val cl = Regex("content-length:\\s*(\\d+)").find(lower)?.groupValues?.get(1)?.toLongOrNull()
+                    if (cl != null && cl <= 65536) {
+                        var left = cl
+                        val buf = ByteArray(1024)
+                        while (left > 0) {
+                            val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                            if (r < 0) { reusable = false; break }
+                            left -= r
+                        }
+                    } else {
+                        reusable = false
+                    }
+                }
+                if (!reusable) closeKeep()
+                val ok = codeInt in 200..399
+                // NISA_PERF_V1: tulis ke berkas log paling sering sekali per 1 dtk bila OK; yang gagal selalu dicatat
+                val nowMs = System.currentTimeMillis()
+                if (!ok) lastOkLogAt = 0L
+                if (!ok || nowMs - lastOkLogAt >= 1_000L || TunnelLog.isDetail()) {
+                    if (ok) lastOkLogAt = nowMs
+                    TunnelLog.add(if (ok) "Ping $code OK (${ms}ms)" else "Ping $code (${ms}ms)")
+                }
+                return@synchronized ok
+            } catch (e: Exception) {
+                closeKeep()
+                // Koneksi lama biasanya ditutup server saat diam: ulangi sekali dengan koneksi baru, belum dihitung gagal
+                if (!fresh && attempt < 2) continue
+                TunnelLog.add("Ping gagal (${shortReason(e)})")
+                return@synchronized false
+            }
+        }
+        false
+    }
+
+    /** Menyalin baris [Warning]/[Error] dari log core (tag GoLog) ke tab LOG. */
     private fun startMirror() {
         try { logcatProcess?.destroy() } catch (_: Exception) { }
         try {
@@ -298,6 +471,7 @@ object AutoPing {
                         if (i >= 0) {
                             val msg = raw.substring(i).take(220)
                             val now = System.currentTimeMillis()
+                            // Kegagalan DNS lewat tunnel muncul puluhan kali per detik: ringkas jadi satu baris per menit
                             if (!TunnelLog.isDetail() && msg.contains("app/dns")) {
                                 if (now - lastDnsAt > 60_000) {
                                     lastDnsAt = now
