@@ -83,8 +83,8 @@ return try { p.exitValue(); false } catch (: IllegalThreadStateException) { true
 /**
 Sambung ulang SSH sekarang juga (dipakai pemulihan mode pesawat): helper lama dimatikan, jeda tunggu
 dilewati, dan hitungan percobaan mulai dari awal. Tidak berbuat apa-apa jika SSH tidak sedang dijaga.
-// SshManager handshake: koordinator restart bersama
 */
+// SshManager handshake: koordinator restart bersama
 fun restartNow() {
 if (!isStarted()) return
 // NISA_NETOPT_V1: Langkah 4 - Hormati koordinator restart bersama
