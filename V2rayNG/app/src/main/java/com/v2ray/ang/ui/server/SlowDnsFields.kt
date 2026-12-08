@@ -23,6 +23,10 @@ import com.v2ray.ang.ui.compose.FormTextField
  */
 val SLOWDNS_TYPE_OPTIONS = listOf("Otomatis", "TXT", "NULL", "CNAME", "MX", "NS", "SRV", "A", "AAAA", "CAA")
 
+/** Sumber DNS resolver: Otomatis = DNS operator dideteksi sendiri (ikut berubah), Kustom = diisi pengguna. */
+val SLOWDNS_DNS_OPTIONS = listOf("Otomatis", "Kustom")
+const val SLOWDNS_DNS_HINT = "Otomatis: DNS operator dideteksi sendiri dan ikut berubah saat SIM atau jaringan ganti. Kustom: isi DNS/DoH sendiri"
+
 /** Status form SlowDNS yang dipakai bersama oleh profil Trojan, VMess, dan VLESS. */
 class SlowDnsFormState(
     enabled: Boolean,
@@ -30,12 +34,14 @@ class SlowDnsFormState(
     domain: String,
     pubkey: String,
     doh: String,
+    dnsCustom: Boolean = doh.isNotBlank(),
 ) {
     var enabled by mutableStateOf(enabled)
     var type by mutableStateOf(type)
     var domain by mutableStateOf(domain)
     var pubkey by mutableStateOf(pubkey)
     var doh by mutableStateOf(doh)
+    var dnsCustom by mutableStateOf(dnsCustom)
 
     /** Kalau SlowDNS aktif, NS Domain dan Public Key wajib diisi. */
     fun isValid(): Boolean = !enabled || (domain.isNotBlank() && pubkey.isNotBlank())
@@ -45,7 +51,7 @@ class SlowDnsFormState(
         c.slowDnsEnabled = enabled
         c.slowDnsDomain = domain.trim()
         c.slowDnsPubkey = pubkey.trim()
-        c.slowDnsDoh = doh.trim()
+        c.slowDnsDoh = if (dnsCustom) doh.trim() else "" // kosong = Otomatis
         c.slowDnsType = type.trim().ifEmpty { null }
     }
 
@@ -59,7 +65,7 @@ class SlowDnsFormState(
         )
 
         val Saver = listSaver<SlowDnsFormState, Any>(
-            save = { listOf(it.enabled, it.type, it.domain, it.pubkey, it.doh) },
+            save = { listOf(it.enabled, it.type, it.domain, it.pubkey, it.doh, it.dnsCustom) },
             restore = {
                 SlowDnsFormState(
                     enabled = it[0] as Boolean,
@@ -67,6 +73,7 @@ class SlowDnsFormState(
                     domain = it[2] as String,
                     pubkey = it[3] as String,
                     doh = it[4] as String,
+                    dnsCustom = it[5] as Boolean,
                 )
             }
         )
@@ -105,10 +112,19 @@ fun SlowDnsFields(state: SlowDnsFormState) {
             value = state.pubkey,
             onValueChange = { state.pubkey = it }
         )
-        FormTextField(
-            label = "DNS (kosong = DNS operator; host:port UDP; https:// untuk DoH)",
-            value = state.doh,
-            onValueChange = { state.doh = it }
+        FormDropdownField(
+            "DNS",
+            if (state.dnsCustom) "Kustom" else "Otomatis",
+            SLOWDNS_DNS_OPTIONS,
+            { state.dnsCustom = it == "Kustom" },
+            supportingText = SLOWDNS_DNS_HINT
         )
+        if (state.dnsCustom) {
+            FormTextField(
+                label = "DNS kustom (host:port UDP, pisah koma; https:// untuk DoH)",
+                value = state.doh,
+                onValueChange = { state.doh = it }
+            )
+        }
     }
 }
