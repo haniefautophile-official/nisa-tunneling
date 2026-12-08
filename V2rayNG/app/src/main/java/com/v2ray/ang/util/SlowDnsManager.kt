@@ -2,6 +2,9 @@ package com.v2ray.ang.util
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
 import android.net.NetworkCapabilities
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -157,6 +160,7 @@ object SlowDnsManager {
             currentQname = learnedQname[key(p)] ?: 0
             autoMode = isAutoType(p.recordType)
             if (autoMode) startAutoLocked(p) else launchLocked(p)
+            if (params != null) registerNetCbLocked(p.context)
         }
     }
 
@@ -178,6 +182,8 @@ object SlowDnsManager {
     }
 
     private fun stopLocked() {
+        unregisterNetCbLocked()
+        autoDns = false
         gen++
         try {
             process?.destroy()
@@ -295,9 +301,9 @@ object SlowDnsManager {
      * menjatuhkan paket (misalnya DNS umum yang diblok operator) dibuang otomatis. Hasil disimpan per jaringan,
      * jadi sambung ulang tidak mengulang uji. Kalau tidak ada yang lolos, pakai alamat yang diisi saja.
      */
-    private fun pickHealthyResolvers(p: Params, candidates: List<String>, typed: List<String>): List<String> {
+    private fun pickHealthyResolvers(p: Params, candidates: List<String>, typed: List<String>, fresh: Boolean = false): List<String> {
         val cacheKey = key(p) + "|" + candidates.joinToString(",")
-        synchronized(probeCache) { probeCache[cacheKey]?.let { return it } }
+        if (!fresh) synchronized(probeCache) { probeCache[cacheKey]?.let { return it } }
         val qtype = probeQtype()
         val results = java.util.Collections.synchronizedList(ArrayList<ProbeResult>())
         val workers = candidates.map { a ->
@@ -321,7 +327,7 @@ object SlowDnsManager {
             if (r == null || r.replies < PROBE_MIN_OK) "${a.removeSuffix(":53")} gagal" else "${a.removeSuffix(":53")} ${r.medianMs}ms"
         }
         TunnelLog.add("SlowDNS: uji resolver: $summary, dipakai ${chosen.size}")
-        if (done.size == candidates.size) synchronized(probeCache) { probeCache[cacheKey] = chosen }
+        if (done.size == candidates.size && chosen.isNotEmpty()) synchronized(probeCache) { probeCache[cacheKey] = chosen }
         return chosen
     }
 
@@ -353,17 +359,20 @@ object SlowDnsManager {
         val cmd = mutableListOf(binary.absolutePath)
         fixedQname = false
         var qnameOverride: Int? = null
+        autoDns = false
         when {
-            p.doh.isEmpty() -> cmd += listOf("-doh", DEFAULT_DOH)
             p.doh.startsWith("http", ignoreCase = true) -> cmd += listOf("-doh", p.doh)
             p.doh.startsWith("tls://", ignoreCase = true) -> cmd += listOf("-dot", p.doh.substring(6))
             else -> {
                 // Mode UDP: "alamat[:port]" boleh diikuti "|rps=..,workers=..,timeout=..,shared=1" (lihat SlowDnsUdpOptions).
                 val udp = SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT)
                 udp.warnings.forEach { TunnelLog.add("SlowDNS: $it") }
-                var resolvers = SlowDnsUdpOptions.resolverList(udp.address)
+                // NISA_DNS_AUTO: alamat kosong / "auto" = DNS operator otomatis (opsi setelah '|' tetap berlaku)
+                val auto = isAutoAddress(udp.address)
+                autoDns = auto
+                var resolvers = if (auto) autoResolvers(p) else SlowDnsUdpOptions.resolverList(udp.address)
                 // Satu alamat saja + pool aktif: tambahkan DNS operator supaya query bergantian antar resolver.
-                if (resolvers.size == 1 && udp.pool) {
+                if (!auto && resolvers.size == 1 && udp.pool) {
                     val extra = operatorDns(p.context).map { "$it:53" }.filter { it !in resolvers }
                     val candidates = (resolvers + extra).take(POOL_MAX)
                     resolvers = if (candidates.size > 1) pickHealthyResolvers(p, candidates, resolvers) else candidates
@@ -543,6 +552,86 @@ object SlowDnsManager {
         return isReady()
     }
     @Volatile private var launchedAt = 0L
+
+    // NISA_DNS_AUTO: kolom DNS kosong / "auto" = DNS operator dideteksi sendiri dari jaringan aktif (bukan IP tetap).
+    // IP DNS operator berubah mengikuti SIM, jaringan, dan wilayah, jadi dideteksi ulang di setiap (re)launch dan
+    // setiap kali jaringan berubah. DNS publik hanya dipakai kalau DNS operator tidak ada atau tidak membalas.
+    private val AUTO_FALLBACK_DNS = listOf("8.8.8.8:53", "1.1.1.1:53")
+    @Volatile private var autoDns = false
+    @Volatile private var autoDnsSig = ""
+    private var netCb: ConnectivityManager.NetworkCallback? = null
+    private var netCbCtx: Context? = null
+    @Volatile private var netEventGen = 0
+
+    private fun isAutoAddress(addr: String): Boolean {
+        val a = addr.trim().lowercase()
+        return a.isEmpty() || a == "auto" || a == "otomatis"
+    }
+
+    private fun autoResolvers(p: Params): List<String> {
+        val opRaw = operatorDns(p.context)
+        autoDnsSig = opRaw.sorted().joinToString(",")
+        val op = opRaw.map { "$it:53" }.take(POOL_MAX)
+        val chosen = if (op.size > 1) pickHealthyResolvers(p, op, emptyList(), fresh = true) else op
+        if (chosen.isNotEmpty()) {
+            TunnelLog.add("SlowDNS Otomatis: DNS operator ${chosen.joinToString(" ") { it.removeSuffix(":53") }}")
+            return chosen
+        }
+        TunnelLog.add("SlowDNS Otomatis: DNS operator ${if (op.isEmpty()) "tidak ditemukan" else "tidak membalas"}, memakai DNS publik")
+        return pickHealthyResolvers(p, AUTO_FALLBACK_DNS, AUTO_FALLBACK_DNS, fresh = true)
+    }
+
+    private fun registerNetCbLocked(ctx: Context) {
+        if (netCb != null) return
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) { netChanged() }
+                override fun onLost(network: Network) { netChanged() }
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) { netChanged() }
+            }
+            cm.registerNetworkCallback(req, cb)
+            netCb = cb
+            netCbCtx = ctx
+        } catch (e: Exception) {
+            TunnelLog.detail("SlowDNS: gagal memantau perubahan jaringan: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetCbLocked() {
+        netEventGen++
+        val cb = netCb ?: return
+        try {
+            val cm = netCbCtx?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+        netCb = null
+        netCbCtx = null
+    }
+
+    /** Jaringan berubah: tunggu 3 dtk (gabungkan kejadian beruntun), lalu mulai ulang dnstt kalau DNS operator berubah. */
+    private fun netChanged() {
+        val my = ++netEventGen
+        thread(isDaemon = true, name = "nisa-slowdns-net") {
+            try { Thread.sleep(3_000) } catch (_: InterruptedException) { return@thread }
+            if (my != netEventGen) return@thread
+            synchronized(lock) {
+                val p = params ?: return@thread
+                if (!autoDns || !isActive() || restartInProgress) return@thread
+                val sig = operatorDns(p.context).sorted().joinToString(",")
+                // Kosong = belum ada jaringan (mis. mode pesawat): tunggu jaringan kembali, jangan restart.
+                if (sig.isEmpty() || sig == autoDnsSig) return@thread
+                TunnelLog.add("SlowDNS Otomatis: DNS operator berubah (${autoDnsSig.ifEmpty { "-" }} -> $sig), dnstt dimulai ulang")
+                lastWatchdogRestart = System.currentTimeMillis()
+                relaunchLocked(p, currentQname)
+            }
+        }
+    }
 
     /**
      * Watchdog: dipanggil AutoPing saat ping gagal berturut-turut. Memulai ulang proses dnstt dengan
