@@ -713,7 +713,7 @@ fun SettingsScreen(
                     }
                 )
                 SettingsEditItem(
-                    title = "Interval auto ping, detik (kosong = 1, minimal 1)",
+                    title = "Interval auto ping, detik (kosong = 0,1; boleh desimal, mis. 0.5)",
                     value = autoPingInterval,
                     keyboardNumber = true,
                     onValueChanged = { autoPingInterval = it }
