@@ -1,3 +1,13 @@
+# 2.4.51
+
+- SlowDNS lebih cepat pulih saat macet: ping yang tidak dibalas dianggap gagal setelah 8 detik (sebelumnya bisa
+  menunggu sampai 80 detik), dan dnstt dimulai ulang setelah 2 kali gagal berturut-turut.
+- Setelah dnstt dimulai ulang, aplikasi memberi waktu 30 detik untuk tersambung sebelum lanjut ke Auto on/off
+  mode pesawat, jadi tidak bolak-balik mode pesawat saat sinyal sedang jelek.
+- Interval Auto ping kini boleh desimal (mis. 0.5 atau 0,5 detik). Kosong tetap 0,1 detik.
+- Server SlowDNS diperbaiki: query tidak lagi nyasar antar server, YouTube dan pindah aplikasi lebih lancar.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.50
 
 - Auto on/off mode pesawat kini benar-benar memulihkan akun SSH: setelah mode pesawat, koneksi SSH ikut
