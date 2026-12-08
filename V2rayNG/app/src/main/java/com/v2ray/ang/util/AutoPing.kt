@@ -27,6 +27,10 @@ object AutoPing {
     // SlowDNS: bila ping gagal terus selama ini, mode pesawat tetap dijalankan walau tahap restart dnstt
     // tidak pernah sempat jalan (dnstt yang terus relaunch membuat masa tenggang 60 detik tak pernah habis).
     private const val SLOWDNS_STUCK_MS = 75_000L
+    // NISA_FAST_FAIL: batas tunggu satu ping lewat SlowDNS (dulu 40 dtk, ditambah coba ulang jadi bisa 80 dtk)
+    private const val SLOWDNS_READ_TIMEOUT = 8_000
+    // NISA_FAST_FAIL: SlowDNS dipulihkan setelah 2 kali gagal berturut-turut, protokol lain tetap 3
+    private fun failLimit(): Int = if (SlowDnsManager.isActive()) 2 else 3
 
     @Volatile
     private var generation = 0
@@ -109,9 +113,11 @@ object AutoPing {
         MmkvManager.decodeSettingsString(KEY_URL, DEFAULT_URL)?.trim().orEmpty().ifEmpty { DEFAULT_URL }
             .let { if (it.contains("gstatic", true)) DEFAULT_URL else it }
 
-    // NISA_PERF_V1: hasil dalam milidetik. Kolom pengguna (detik) dipakai apa adanya; kosong = 100 ms (0,1 dtk), semua protokol.
+    // NISA_PERF_V1: hasil dalam milidetik. Kolom pengguna dalam detik, boleh desimal ("0.5" atau "0,5");
+    // kosong/tidak valid = 100 ms (0,1 dtk), semua protokol. Rentang 0,1..3600 dtk.
     private fun currentInterval(): Int =
-        (MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.toIntOrNull()?.coerceIn(1, 3600)?.times(1000)) ?: 100
+        MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.replace(',', '.')?.toDoubleOrNull()
+            ?.takeIf { !it.isNaN() }?.coerceIn(0.1, 3600.0)?.let { (it * 1000).toInt() } ?: 100
 
     private fun hostOf(url: String): String = try { URL(url).host } catch (_: Exception) { url }
 
@@ -157,9 +163,10 @@ object AutoPing {
                 fails++
                 if (failStart == 0L) failStart = System.currentTimeMillis()
             }
-            if (fails == 3) TunnelLog.add("Ping gagal 3 kali berturut-turut, koneksi mungkin terputus")
+            val limit = failLimit()
+            if (fails == limit) TunnelLog.add("Ping gagal $limit kali berturut-turut, koneksi mungkin terputus")
             // Selama pemulihan mode pesawat berjalan, restart dnstt diatur oleh AirplaneRecovery
-            if (fails >= 3 && !AirplaneRecovery.isBusy()) {
+            if (fails >= limit && !AirplaneRecovery.isBusy()) {
                 if (SlowDnsManager.restartStale()) {
                     // Tahap 1 (SlowDNS): dnstt sudah dimulai ulang, beri kesempatan sebelum mode pesawat
                     fails = 0
@@ -204,7 +211,7 @@ object AutoPing {
         // dan batas baca diperpanjang. Balasan 301/302 dari http://dns.google tetap dihitung berhasil.
         val slow = SlowDnsManager.isActive()
         val urlStr = if (slow && rawUrl.startsWith("https://", ignoreCase = true)) "http://" + rawUrl.substring(8) else rawUrl
-        val readTimeout = if (slow) 40_000 else 10_000
+        val readTimeout = if (slow) SLOWDNS_READ_TIMEOUT else 10_000
         return try {
             val u = URL(urlStr)
             val host = u.host
@@ -372,7 +379,7 @@ object AutoPing {
     private fun pingKeep(rawUrl: String): Boolean = synchronized(keepLock) {
         val slow = SlowDnsManager.isActive()
         val urlStr = if (slow && rawUrl.startsWith("https://", ignoreCase = true)) "http://" + rawUrl.substring(8) else rawUrl
-        val readTimeout = if (slow) 40_000 else 10_000
+        val readTimeout = if (slow) SLOWDNS_READ_TIMEOUT else 10_000
         val u = try { URL(urlStr) } catch (e: Exception) {
             TunnelLog.add("Ping gagal (${shortReason(e)})")
             return@synchronized false
@@ -441,8 +448,9 @@ object AutoPing {
                 return@synchronized ok
             } catch (e: Exception) {
                 closeKeep()
-                // Koneksi lama biasanya ditutup server saat diam: ulangi sekali dengan koneksi baru, belum dihitung gagal
-                if (!fresh && attempt < 2) continue
+                // Koneksi lama biasanya ditutup server saat diam: ulangi sekali dengan koneksi baru, belum dihitung gagal.
+                // NISA_FAST_FAIL: timeout berarti jalur macet, bukan koneksi basi, jadi langsung dihitung gagal.
+                if (!fresh && attempt < 2 && e !is java.net.SocketTimeoutException) continue
                 TunnelLog.add("Ping gagal (${shortReason(e)})")
                 return@synchronized false
             }
