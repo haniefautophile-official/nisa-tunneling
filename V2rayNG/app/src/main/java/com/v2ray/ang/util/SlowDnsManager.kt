@@ -279,7 +279,8 @@ object SlowDnsManager {
                             val rp = DatagramPacket(buf, buf.size)
                             sock.receive(rp)
                             val gotId = ((buf[0].toInt() and 0xff) shl 8) or (buf[1].toInt() and 0xff)
-                            if (rp.length >= 12 && gotId == id && (buf[2].toInt() and 0x80) != 0) {
+                            if (rp.length >= 12 && gotId == id && (buf[2].toInt() and 0x80) != 0 &&
+                                (buf[3].toInt() and 0x0f).let { it == 0 || it == 3 } /* NISA_DNS_AUTO: SERVFAIL/REFUSED = gagal */) {
                                 rtts += (System.nanoTime() - t0) / 1_000_000L
                                 break
                             }
@@ -571,14 +572,14 @@ object SlowDnsManager {
     private fun autoResolvers(p: Params): List<String> {
         val opRaw = operatorDns(p.context)
         autoDnsSig = opRaw.sorted().joinToString(",")
-        val op = opRaw.map { "$it:53" }.take(POOL_MAX)
-        val chosen = if (op.size > 1) pickHealthyResolvers(p, op, emptyList(), fresh = true) else op
-        if (chosen.isNotEmpty()) {
-            TunnelLog.add("SlowDNS Otomatis: DNS operator ${chosen.joinToString(" ") { it.removeSuffix(":53") }}")
-            return chosen
-        }
-        TunnelLog.add("SlowDNS Otomatis: DNS operator ${if (op.isEmpty()) "tidak ditemukan" else "tidak membalas"}, memakai DNS publik")
-        return pickHealthyResolvers(p, AUTO_FALLBACK_DNS, AUTO_FALLBACK_DNS, fresh = true)
+        val op = opRaw.map { "$it:53" }.take(2)
+        if (op.isEmpty()) TunnelLog.add("SlowDNS Otomatis: DNS operator tidak ditemukan, memakai DNS publik")
+        // Operator + DNS publik diuji bersama; resolver yang lolos dipakai bergantian. Kalau tidak ada yang lolos,
+        // semua kandidat dipakai (lebih baik pelan daripada dnstt tanpa resolver).
+        val candidates = (op + AUTO_FALLBACK_DNS).distinct().take(POOL_MAX)
+        val chosen = pickHealthyResolvers(p, candidates, candidates, fresh = true)
+        TunnelLog.add("SlowDNS Otomatis: dipakai ${chosen.joinToString(" ") { it.removeSuffix(":53") }}")
+        return chosen
     }
 
     private fun registerNetCbLocked(ctx: Context) {
