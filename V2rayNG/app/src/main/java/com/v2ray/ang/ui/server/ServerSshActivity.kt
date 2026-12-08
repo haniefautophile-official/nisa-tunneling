@@ -45,6 +45,7 @@ class ServerSshActivity : BaseServerActivity() {
         var slowDnsDomain by rememberSaveable { mutableStateOf(initialConfig.slowDnsDomain ?: "") }
         var slowDnsPubkey by rememberSaveable { mutableStateOf(initialConfig.slowDnsPubkey ?: "") }
         var slowDnsDoh by rememberSaveable { mutableStateOf(initialConfig.slowDnsDoh ?: "") }
+        var slowDnsDnsCustom by rememberSaveable { mutableStateOf(!initialConfig.slowDnsDoh.isNullOrBlank()) }
         var slowDnsType by rememberSaveable { mutableStateOf(initialConfig.slowDnsType ?: "Otomatis") }
 
         var payloadEnabled by rememberSaveable { mutableStateOf(!initialConfig.sshPayload.isNullOrBlank()) }
@@ -59,7 +60,7 @@ class ServerSshActivity : BaseServerActivity() {
             onSaveClick = {
                 userError = username.isBlank()
                 saveSsh(
-                    uiState, username, slowDnsEnabled, slowDnsDomain, slowDnsPubkey, slowDnsDoh, slowDnsType,
+                    uiState, username, slowDnsEnabled, slowDnsDomain, slowDnsPubkey, if (slowDnsDnsCustom) slowDnsDoh else "", slowDnsType,
                     if (payloadEnabled) sshPayload else "",
                     tlsEnabled, sshSni,
                     if (proxyEnabled && !slowDnsEnabled) sshProxy else ""
@@ -169,11 +170,20 @@ class ServerSshActivity : BaseServerActivity() {
                     value = slowDnsPubkey,
                     onValueChange = { slowDnsPubkey = it }
                 )
-                FormTextField(
-                    label = "DNS (kosong = DNS operator; host:port UDP; https:// untuk DoH)",
-                    value = slowDnsDoh,
-                    onValueChange = { slowDnsDoh = it }
+                FormDropdownField(
+                    "DNS",
+                    if (slowDnsDnsCustom) "Kustom" else "Otomatis",
+                    SLOWDNS_DNS_OPTIONS,
+                    { slowDnsDnsCustom = it == "Kustom" },
+                    supportingText = SLOWDNS_DNS_HINT
                 )
+                if (slowDnsDnsCustom) {
+                    FormTextField(
+                        label = "DNS kustom (host:port UDP, pisah koma; https:// untuk DoH)",
+                        value = slowDnsDoh,
+                        onValueChange = { slowDnsDoh = it }
+                    )
+                }
             }
         }
     }
