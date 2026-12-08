@@ -31,6 +31,9 @@ object AutoPing {
     private const val SLOWDNS_READ_TIMEOUT = 8_000
     // NISA_FAST_FAIL: SlowDNS dipulihkan setelah 2 kali gagal berturut-turut, protokol lain tetap 3
     private fun failLimit(): Int = if (SlowDnsManager.isActive()) 2 else 3
+    // NISA_RESTART_GRACE: setelah dnstt dimulai ulang, ping gagal tidak dihitung selama ini supaya dnstt baru
+    // sempat jabat tangan dan login, tidak langsung dilanjutkan ke mode pesawat
+    private const val RESTART_GRACE_MS = 30_000L
 
     @Volatile
     private var generation = 0
@@ -134,6 +137,7 @@ object AutoPing {
         var fails = 0
         var dnsRestarted = false
         var failStart = 0L
+        var graceUntil = 0L
         var wasEnabled = false
         var lastUrl = ""
         var lastInterval = -1
@@ -159,6 +163,8 @@ object AutoPing {
                 dnsRestarted = false
                 failStart = 0L
                 AirplaneRecovery.onHealthy()
+            } else if (System.currentTimeMillis() < graceUntil) {
+                // NISA_RESTART_GRACE: dnstt baru dimulai ulang, gagal di masa ini belum dihitung
             } else {
                 fails++
                 if (failStart == 0L) failStart = System.currentTimeMillis()
@@ -171,6 +177,7 @@ object AutoPing {
                     // Tahap 1 (SlowDNS): dnstt sudah dimulai ulang, beri kesempatan sebelum mode pesawat
                     fails = 0
                     dnsRestarted = true
+                    graceUntil = System.currentTimeMillis() + RESTART_GRACE_MS
                 } else if (AirplaneRecovery.isEnabled() && !AirplaneRecovery.isBusyOrGivenUp() &&
                     !NisaTraffic.recentlyActive() && !SlowDnsManager.restartInProgress && // NISA_TRAFFIC_GATE: restart ditolak karena transfer aktif / restart berjalan; jangan naik ke mode pesawat
                     (!SlowDnsManager.isActive() || dnsRestarted ||
