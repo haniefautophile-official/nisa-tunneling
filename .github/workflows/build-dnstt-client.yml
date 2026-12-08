@@ -701,6 +701,49 @@ jobs:
           python3 /tmp/nisa-diag/apply.py . /tmp/nisa-diag
           gofmt -l turbotunnel vaydns-server || true
 
+      - name: Retransmit server bisa diatur (NISA_KCP_RESEND)
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+
+          def sub(path, old, new, label):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              n = s.count(old)
+              assert n == 1, f'{label}: {path} cocok {n}x, harus 1'
+              p.write_text(s.replace(old, new))
+              print('ok:', label)
+
+          # resend=0 mematikan fast DAN early retransmit; nilai > 0 = perilaku lama
+          sub('vendor/github.com/xtaci/kcp-go/v5/kcp.go',
+              'segment.fastack != 0xFFFFFFFF && newSegsCount == 0 {',
+              'segment.fastack != 0xFFFFFFFF && newSegsCount == 0 && kcp.fastresend > 0 {',
+              'early retransmit ikut resend')
+          sub('vaydns-server/main.go',
+              'conn.SetNoDelay(1, 10, 2, 1)',
+              'conn.SetNoDelay(1, 10, nisaResend(), 1)',
+              'server resend dari env')
+          pathlib.Path('vaydns-server/nisa_resend.go').write_text("""package main
+
+          import (
+          \t"os"
+          \t"strconv"
+          )
+
+          // nisaResend membaca NISA_KCP_RESEND (0..5), bawaan 2.
+          func nisaResend() int {
+          \tv, err := strconv.Atoi(os.Getenv("NISA_KCP_RESEND"))
+          \tif err != nil || v < 0 || v > 5 {
+          \t\treturn 2
+          \t}
+          \treturn v
+          }
+          """)
+          PY
+
       - name: Kompilasi arm64-v8a dan armeabi-v7a
         working-directory: vaydns
         env:
