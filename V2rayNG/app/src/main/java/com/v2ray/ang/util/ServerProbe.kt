@@ -21,7 +21,7 @@ import kotlin.concurrent.thread
 object ServerProbe {
     fun run(p: ProfileItem) {
         if (p.configType != EConfigType.VMESS && p.configType != EConfigType.VLESS && p.configType != EConfigType.TROJAN) return
-        if (p.slowDnsEnabled || p.locked) return
+        if (p.slowDnsEnabled || p.locked || NisaForwardManager.needed(p)) return
         thread(isDaemon = true, name = "server-probe") { probe(p) }
     }
 
