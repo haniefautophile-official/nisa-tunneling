@@ -29,6 +29,9 @@ data class ProfileItem(
     var sshTls: Boolean = false,
     var sshSni: String? = null,
     var sshProxy: String? = null,
+    // --- v2ray (VLESS/VMess/Trojan): versi TLS penerus ("1.2"/"1.3", null = bawaan) dan izin sertifikat tidak aman ---
+    var sshTlsVer: String? = null,
+    var sshInsecure: Boolean? = null,
     // -------------------------
 
     var password: String? = null,
