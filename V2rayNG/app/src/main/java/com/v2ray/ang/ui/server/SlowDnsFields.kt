@@ -95,36 +95,42 @@ fun SlowDnsFields(state: SlowDnsFormState) {
         Text("Aktifkan SlowDNS (DNSTT)")
     }
     if (state.enabled) {
-        FormDropdownField(
-            "Type",
-            state.type,
-            SLOWDNS_TYPE_OPTIONS,
-            { state.type = it },
-            supportingText = "Otomatis: langsung terhubung sesuai server. Manual: harus sama dengan server"
-        )
+        SlowDnsDetailFields(state)
+    }
+}
+
+/** Isi form SlowDNS (Type, NS Domain, Public Key, DNS) tanpa checkbox; dipakai juga oleh blok Metode (NisaMethodFields). */
+@Composable
+fun SlowDnsDetailFields(state: SlowDnsFormState) {
+    FormDropdownField(
+        "Type",
+        state.type,
+        SLOWDNS_TYPE_OPTIONS,
+        { state.type = it },
+        supportingText = "Otomatis: langsung terhubung sesuai server. Manual: harus sama dengan server"
+    )
+    FormTextField(
+        label = "NS Domain (contoh: ns.domain.com)",
+        value = state.domain,
+        onValueChange = { state.domain = it }
+    )
+    FormTextField(
+        label = "Public Key Server",
+        value = state.pubkey,
+        onValueChange = { state.pubkey = it }
+    )
+    FormDropdownField(
+        "DNS",
+        if (state.dnsCustom) "Kustom" else "Otomatis",
+        SLOWDNS_DNS_OPTIONS,
+        { state.dnsCustom = it == "Kustom" },
+        supportingText = SLOWDNS_DNS_HINT
+    )
+    if (state.dnsCustom) {
         FormTextField(
-            label = "NS Domain (contoh: ns.domain.com)",
-            value = state.domain,
-            onValueChange = { state.domain = it }
+            label = "DNS kustom (host:port UDP, pisah koma; https:// untuk DoH)",
+            value = state.doh,
+            onValueChange = { state.doh = it }
         )
-        FormTextField(
-            label = "Public Key Server",
-            value = state.pubkey,
-            onValueChange = { state.pubkey = it }
-        )
-        FormDropdownField(
-            "DNS",
-            if (state.dnsCustom) "Kustom" else "Otomatis",
-            SLOWDNS_DNS_OPTIONS,
-            { state.dnsCustom = it == "Kustom" },
-            supportingText = SLOWDNS_DNS_HINT
-        )
-        if (state.dnsCustom) {
-            FormTextField(
-                label = "DNS kustom (host:port UDP, pisah koma; https:// untuk DoH)",
-                value = state.doh,
-                onValueChange = { state.doh = it }
-            )
-        }
     }
 }
