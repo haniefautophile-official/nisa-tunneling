@@ -25,30 +25,34 @@ class ServerTrojanActivity : BaseServerActivity() {
         }.apply {
             configType = EConfigType.TROJAN
         }
-        val slowDns = rememberSlowDnsFormState(initialConfig)
+        val method = rememberNisaMethodState(initialConfig)
 
         ServerEditorScaffold(
             title = serverConfigType.toString(),
             onSaveClick = {
-                if (!slowDns.isValid()) {
-                    toast("NS Domain dan Public Key SlowDNS wajib diisi")
+                val methodError = method.validate()
+                if (methodError != null) {
+                    toast(methodError)
                 } else {
-                    // toProfileItem() memakai initialConfig.copy(...), jadi kolom SlowDNS ikut tersimpan.
-                    slowDns.applyTo(initialConfig)
+                    // toProfileItem() memakai initialConfig.copy(...), jadi kolom SlowDNS/Payload/TLS ikut tersimpan.
+                    method.applyTo(initialConfig)
                     saveServer(uiState)
                 }
             }
         ) {
             CommonBasicFields(uiState)
+            NisaMethodFields(method)
             TrojanProtocolFields(uiState)
             CommonNetworkFields(uiState, options)
-            CommonStreamSecurityFields(
-                state = uiState,
-                options = options,
-                scope = scope,
-                buildProfileItem = { uiState.toProfileItem(initialConfig) }
-            )
-            SlowDnsFields(slowDns)
+            // Saat metode TLS aktif, lapisan TLS dipegang penerus lokal (SNI sendiri); Xray tidak memakai TLS lagi.
+            if (!method.tlsOn.value) {
+                CommonStreamSecurityFields(
+                    state = uiState,
+                    options = options,
+                    scope = scope,
+                    buildProfileItem = { uiState.toProfileItem(initialConfig) }
+                )
+            }
         }
     }
 
