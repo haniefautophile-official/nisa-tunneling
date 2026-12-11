@@ -19,7 +19,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -38,12 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -67,10 +74,11 @@ import com.v2ray.ang.util.NisaTraffic
 import com.v2ray.ang.util.TunnelLog
 import java.util.Locale
 
-private val CyberCyan = Color(0xFFFF1F2D) // aksen utama (merah)
-private val CyberPink = Color(0xFFC9CED6) // aksen kedua (perak)
+private val NeonRed = Color(0xFFFF2B2B)
+private val DeepRed = Color(0xFF8E0A0A)
+private val Silver = Color(0xFFD8DAE2)
 private val CyberGreen = Color(0xFF39FF88)
-private val CyberMuted = Color(0xFFA89B9D)
+private val CyberMuted = Color(0xFF9A9AA6)
 private const val MAX_POINTS = 40
 
 private fun formatSpeed(bytesPerSecond: Double): String = when {
@@ -80,20 +88,20 @@ private fun formatSpeed(bytesPerSecond: Double): String = when {
 }
 
 private fun Modifier.neonCard(): Modifier {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = CutCornerShape(14.dp)
     return this
-        .shadow(14.dp, shape, ambientColor = CyberCyan, spotColor = CyberCyan)
+        .shadow(14.dp, shape, ambientColor = NeonRed, spotColor = NeonRed)
         .clip(shape)
-        .background(Brush.verticalGradient(listOf(Color(0xE61A0708), Color(0xE6050101))))
-        .border(1.dp, Brush.linearGradient(listOf(CyberCyan.copy(alpha = 0.85f), CyberCyan.copy(alpha = 0.35f))), shape)
+        .background(Brush.verticalGradient(listOf(Color(0xF00B0505), Color(0xF2000000))))
+        .border(1.5.dp, Brush.linearGradient(listOf(NeonRed.copy(alpha = 0.95f), DeepRed.copy(alpha = 0.75f), NeonRed.copy(alpha = 0.9f))), shape)
 }
 
 @Composable
 private fun SectionLabel(text: String) {
     Text(
         text = text,
-        color = CyberCyan,
-        fontSize = 13.sp,
+        color = NeonRed,
+        fontSize = 15.sp,
         fontWeight = FontWeight.Bold,
         fontFamily = FontFamily.Monospace,
         letterSpacing = 3.sp
@@ -220,8 +228,8 @@ fun NisaTrafficScreen(onBackClick: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    TrafficStat("↓ UNDUH", formatSpeed(down), formatSpeed(peakDown), CyberCyan, false)
-                    TrafficStat("UNGGAH ↑", formatSpeed(up), formatSpeed(peakUp), CyberPink, true)
+                    TrafficStat("↓ UNDUH", formatSpeed(down), formatSpeed(peakDown), NeonRed, false)
+                    TrafficStat("UNGGAH ↑", formatSpeed(up), formatSpeed(peakUp), Silver, true)
                 }
                 Spacer(Modifier.height(10.dp))
                 TrafficGraph(
@@ -241,132 +249,118 @@ fun NisaTrafficScreen(onBackClick: () -> Unit) {
     }
 }
 
-// ---------- Bingkai neon 3D (merah menyala, sudut potong, glow berlapis) ----------
-private fun neonChamferPath(l: Float, t: Float, r: Float, b: Float, c: Float, k: Float): Path {
-    val cx = (l + r) / 2f
-    val w = (r - l) * 0.16f
-    return Path().apply {
-        moveTo(l + c, t)
-        if (k > 0f) {
-            lineTo(cx - w, t); lineTo(cx - w + k, t - k); lineTo(cx + w - k, t - k); lineTo(cx + w, t)
-        }
-        lineTo(r - c, t); lineTo(r, t + c); lineTo(r, b - c); lineTo(r - c, b)
-        if (k > 0f) {
-            lineTo(cx + w, b); lineTo(cx + w - k, b + k); lineTo(cx - w + k, b + k); lineTo(cx - w, b)
-        }
-        lineTo(l + c, b); lineTo(l, b - c); lineTo(l, t + c)
-        close()
-    }
+/** Bentuk heksagon bersudut tegas (ujung kiri/kanan runcing) untuk tab. */
+private val HexShape = GenericShape { size, _ ->
+    val c = size.height * 0.5f
+    moveTo(c, 0f)
+    lineTo(size.width - c, 0f)
+    lineTo(size.width, size.height / 2f)
+    lineTo(size.width - c, size.height)
+    lineTo(c, size.height)
+    lineTo(0f, size.height / 2f)
+    close()
 }
 
-private fun neonShapePath(l: Float, t: Float, r: Float, b: Float, c: Float, k: Float, pill: Boolean): Path =
-    if (pill) Path().apply { addRoundRect(RoundRect(l, t, r, b, CornerRadius((b - t) / 2f, (b - t) / 2f))) }
-    else neonChamferPath(l, t, r, b, c, k)
-
-/**
- * Bingkai neon 3D: glow merah berlapis, rim metalik bergradasi, garis highlight dan garis
- * bayangan di dalam. pill = true untuk bentuk kapsul (bilah bawah, tab), bump = true untuk
- * tonjolan trapesium di tengah sisi atas/bawah (seperti bingkai tab di desain).
- */
-fun Modifier.nisaNeonFrame(
-    cut: Dp = 14.dp,
-    pill: Boolean = false,
-    bump: Boolean = false,
-    fill: Boolean = true,
-    inset: Dp = 6.dp
-): Modifier = this.drawBehind {
-    val g = inset.toPx()
-    val l = g
-    val t = g
-    val r = size.width - g
-    val b = size.height - g
-    if (r - l < 40f || b - t < 20f) return@drawBehind
-    val c = minOf(cut.toPx(), (b - t) / 2f, (r - l) / 2f)
-    val k = if (bump) minOf(4.dp.toPx(), g) else 0f
-    val path = neonShapePath(l, t, r, b, c, k, pill)
-    val red = Color(0xFFFF1F2D)
-
-    if (fill) {
-        drawPath(path, Brush.verticalGradient(listOf(Color(0xCC1C0507), Color(0xE6030001))))
-    }
-    // glow berlapis (luar ke dalam, makin terang)
-    for (i in 5 downTo 1) {
-        drawPath(
-            path,
-            red.copy(alpha = 0.20f / i),
-            style = Stroke(width = (2.dp + (2.6f * i).dp).toPx(), join = StrokeJoin.Round)
-        )
-    }
-    // rim utama (gradasi atas terang ke bawah gelap = kesan 3D)
-    drawPath(
-        path,
-        Brush.verticalGradient(listOf(Color(0xFFFF6B6B), Color(0xFFFF1F2D), Color(0xFFA00010)), startY = t, endY = b),
-        style = Stroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round)
-    )
-    // garis highlight tipis tepat di dalam rim
-    val i1 = 2.2.dp.toPx()
-    val hl = neonShapePath(l + i1, t + i1, r - i1, b - i1, maxOf(c - i1, 0f), 0f, pill)
-    drawPath(
-        hl,
-        Brush.verticalGradient(listOf(Color(0xCCFFC2C2), Color(0x00FFC2C2)), startY = t, endY = (t + b) / 2f),
-        style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Round)
-    )
-    // garis bayangan gelap di dalam (kedalaman)
-    val i2 = 4.dp.toPx()
-    if (r - l > 2 * i2 + 20f && b - t > 2 * i2 + 10f) {
-        val sh = neonShapePath(l + i2, t + i2, r - i2, b - i2, maxOf(c - i2, 0f), 0f, pill)
-        drawPath(sh, Color(0x99000000), style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round))
-    }
-    // aksen terang di tengah sisi atas dan bawah
-    if (!pill) {
-        val cx = (l + r) / 2f
-        val half = (r - l) * 0.12f
-        for (y in listOf(t, b)) {
-            drawLine(red.copy(alpha = 0.35f), Offset(cx - half, y), Offset(cx + half, y), strokeWidth = 7.dp.toPx(), cap = StrokeCap.Round)
-            drawLine(Color(0xFFFF8A8A), Offset(cx - half, y), Offset(cx + half, y), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
-        }
-    }
-}
-
-/** Tab segmented "Main | Log" di layar utama (gaya dashboard). */
+/** Tab "MAIN | LOG" di layar utama: heksagon 3D, aktif merah neon menyala, nonaktif hitam beraksen silver. */
 @Composable
 fun NisaMainTabs(selected: Int, onSelect: (Int) -> Unit) {
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 2.dp, vertical = 2.dp)
-            .nisaNeonFrame(cut = 18.dp, bump = true)
-            .padding(horizontal = 22.dp, vertical = 16.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(50))
-                .background(Color(0xFF0A0405))
-                .nisaNeonFrame(pill = true, fill = false, inset = 1.dp)
-                .padding(4.dp)
-        ) {
-            listOf("MAIN", "LOG").forEachIndexed { i, label ->
-                val on = i == selected
+        listOf("MAIN", "LOG").forEachIndexed { i, label ->
+            val on = i == selected
+            val fill = if (on) {
+                Brush.verticalGradient(listOf(Color(0xFFFF5A4A), Color(0xFFFF1A1A), Color(0xFF9A0000)))
+            } else {
+                Brush.verticalGradient(listOf(Color(0xFF1C1C20), Color(0xFF000000)))
+            }
+            val edge = if (on) {
+                Brush.linearGradient(listOf(Color(0xFFFFB4AA), NeonRed, DeepRed))
+            } else {
+                Brush.linearGradient(listOf(Silver.copy(alpha = 0.55f), DeepRed.copy(alpha = 0.55f), Silver.copy(alpha = 0.25f)))
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp)
+                    .shadow(if (on) 16.dp else 2.dp, HexShape, ambientColor = NeonRed, spotColor = NeonRed)
+                    .clip(HexShape)
+                    .background(fill)
+                    .border(1.5.dp, edge, HexShape)
+                    .clickable { onSelect(i) },
+                contentAlignment = Alignment.Center
+            ) {
+                // kilau di separuh atas supaya tampak timbul (3D)
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .then(if (on) Modifier.shadow(8.dp, RoundedCornerShape(50), ambientColor = CyberCyan, spotColor = CyberCyan) else Modifier)
-                        .clip(RoundedCornerShape(50))
-                        .background(if (on) Brush.verticalGradient(listOf(Color(0xFFFF4A4A), Color(0xFFC40012), Color(0xFF7A000B))) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
-                        .then(if (on) Modifier.border(1.dp, Color(0xFFFF9A9A).copy(alpha = 0.7f), RoundedCornerShape(50)) else Modifier)
-                        .clickable { onSelect(i) }
-                        .padding(vertical = 9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        color = if (on) Color.White else CyberMuted,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.5f)
+                        .background(Brush.verticalGradient(listOf(Color.White.copy(alpha = if (on) 0.24f else 0.07f), Color.Transparent)))
+                )
+                Text(
+                    text = label,
+                    color = if (on) Color.White else Silver.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Black,
+                    fontFamily = FontFamily.Monospace,
+                    letterSpacing = 2.sp
+                )
             }
+        }
+    }
+}
+
+/** Judul header "NISA VPN": NISA chrome silver, VPN merah neon. */
+@Composable
+fun NisaBrandTitle() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "NISA",
+            style = TextStyle(
+                brush = Brush.verticalGradient(
+                    listOf(Color(0xFFFFFFFF), Color(0xFFC9CBD4), Color(0xFF7C7E8A), Color(0xFFE6E8F0))
+                ),
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Black,
+                fontStyle = FontStyle.Italic,
+                letterSpacing = (-0.5).sp
+            )
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "VPN",
+            style = TextStyle(
+                color = NeonRed,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Black,
+                fontStyle = FontStyle.Italic,
+                letterSpacing = (-0.5).sp,
+                shadow = Shadow(color = NeonRed.copy(alpha = 0.8f), offset = Offset.Zero, blurRadius = 18f)
+            )
+        )
+    }
+}
+
+/** Ikon sinyal merah neon di bottom bar (tiga batang; redup saat VPN tidak aktif). */
+@Composable
+fun NisaSignalIcon(isRunning: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(width = 22.dp, height = 18.dp)) {
+        val bars = 3
+        val gap = 3.dp.toPx()
+        val barW = (size.width - gap * (bars - 1)) / bars
+        for (i in 0 until bars) {
+            val h = size.height * (i + 1) / bars
+            val alpha = if (isRunning || i == 0) 1f else 0.3f
+            drawRoundRect(
+                color = NeonRed.copy(alpha = alpha),
+                topLeft = Offset(i * (barW + gap), size.height - h),
+                size = Size(barW, h),
+                cornerRadius = CornerRadius(1.5.dp.toPx())
+            )
         }
     }
 }
@@ -384,14 +378,35 @@ fun NisaLogPanel(modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionLabel("LOG")
-            Text(
-                text = "HAPUS LOG",
-                color = CyberMuted,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionLabel("LOG")
+                Spacer(Modifier.width(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .shadow(8.dp, CircleShape, ambientColor = NeonRed, spotColor = NeonRed)
+                        .clip(CircleShape)
+                        .background(NeonRed)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.clickable { TunnelLog.clear() }
-            )
+            ) {
+                Text(
+                    text = "HAPUS LOG",
+                    color = Silver,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    painter = painterResource(R.drawable.ic_delete_24dp),
+                    contentDescription = null,
+                    tint = Silver,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         NisaLogView(Modifier.weight(1f).fillMaxWidth())
@@ -433,7 +448,7 @@ private fun NisaLogView(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF050102))
+            .background(Color(0xFF000000))
             .verticalScroll(scroll)
             .padding(10.dp)
     ) {
@@ -443,13 +458,13 @@ private fun NisaLogView(modifier: Modifier = Modifier) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
-                        .background(CyberPink.copy(alpha = 0.10f))
-                        .border(1.dp, CyberPink.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .background(Silver.copy(alpha = 0.10f))
+                        .border(1.dp, Silver.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
                         .padding(10.dp)
                 ) {
                     Text(
                         text = "BANNER SERVER",
-                        color = CyberPink,
+                        color = Silver,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -468,7 +483,7 @@ private fun NisaLogView(modifier: Modifier = Modifier) {
             }
             Text(
                 text = if (lines.isEmpty()) "Belum ada log. Sambungkan profil." else lines.joinToString("\n"),
-                color = Color(0xFFE6E6E6),
+                color = CyberGreen,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
                 fontFamily = FontFamily.Monospace
@@ -512,14 +527,14 @@ private fun TrafficGraph(down: List<Float>, up: List<Float>, modifier: Modifier)
         for (i in 1..3) {
             val y = size.height * i / 4f
             drawLine(
-                color = CyberCyan.copy(alpha = 0.12f),
+                color = NeonRed.copy(alpha = 0.12f),
                 start = Offset(0f, y),
                 end = Offset(size.width, y),
                 strokeWidth = 1.dp.toPx()
             )
         }
-        drawSeries(down, maxValue, CyberCyan)
-        drawSeries(up, maxValue, CyberPink)
+        drawSeries(down, maxValue, NeonRed)
+        drawSeries(up, maxValue, Silver)
     }
 }
 
