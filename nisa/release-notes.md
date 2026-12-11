@@ -1,3 +1,14 @@
+# 2.4.52
+
+- Profil VLESS, VMess, dan Trojan kini punya blok "Metode" dengan tiga pilihan yang bisa digabung: Payload, TLS, dan
+  SlowDNS (seperti di aplikasi pembanding). Payload kustom, SNI, versi TLS, dan izin koneksi tidak aman diisi di form
+  yang sama.
+- Payload dan TLS berjalan lewat penerus lokal di depan Xray, jadi bisa dipakai bersama SlowDNS. Dengan transport
+  HTTPUpgrade, payload yang mengirim upgrade-nya (balasan 101 dibaca aplikasi) dan Xray otomatis memakai TCP mentah,
+  supaya handshake tidak terkirim dua kali. Saat metode TLS aktif, bagian Keamanan Xray disembunyikan.
+- Proxy jarak jauh dipakai bila SlowDNS mati; saat SlowDNS aktif, sambungan keluar lewat server DNS.
+- Profil lama, link, dan format .nisa tidak berubah. Kolom baru ikut terbawa saat profil dibagikan.
+
 # 2.4.51
 
 - SlowDNS lebih cepat pulih saat macet: ping yang tidak dibalas dianggap gagal setelah 8 detik (sebelumnya bisa
