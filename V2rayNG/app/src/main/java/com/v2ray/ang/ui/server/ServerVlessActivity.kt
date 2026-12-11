@@ -29,29 +29,34 @@ class ServerVlessActivity : BaseServerActivity() {
         }
         val flowOptions = stringArrayResource(R.array.flows).toList()
 
-        val slowDns = rememberSlowDnsFormState(initialConfig)
+        val method = rememberNisaMethodState(initialConfig)
 
         ServerEditorScaffold(
             title = serverConfigType.toString(),
             onSaveClick = {
-                if (!slowDns.isValid()) {
-                    toast("NS Domain dan Public Key SlowDNS wajib diisi")
+                val methodError = method.validate()
+                if (methodError != null) {
+                    toast(methodError)
                 } else {
-                    slowDns.applyTo(initialConfig)
+                    // toProfileItem() memakai initialConfig.copy(...), jadi kolom SlowDNS/Payload/TLS ikut tersimpan.
+                    method.applyTo(initialConfig)
                     saveServer(uiState)
                 }
             }
         ) {
             CommonBasicFields(uiState)
+            NisaMethodFields(method)
             VlessProtocolFields(uiState, flowOptions)
             CommonNetworkFields(uiState, options)
-            CommonStreamSecurityFields(
-                state = uiState,
-                options = options,
-                scope = scope,
-                buildProfileItem = { uiState.toProfileItem(initialConfig) }
-            )
-            SlowDnsFields(slowDns)
+            // Saat metode TLS aktif, lapisan TLS dipegang penerus lokal (SNI sendiri); Xray tidak memakai TLS lagi.
+            if (!method.tlsOn.value) {
+                CommonStreamSecurityFields(
+                    state = uiState,
+                    options = options,
+                    scope = scope,
+                    buildProfileItem = { uiState.toProfileItem(initialConfig) }
+                )
+            }
         }
     }
 
