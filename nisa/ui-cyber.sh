@@ -108,6 +108,21 @@ def brandtitle(s):
     return s.replace(imp, imp + "import com.v2ray.ang.ui.main.NisaBrandTitle\n")
 patch(f"{java}/ui/compose/Components.kt", brandtitle)
 
+# ---------- 2b) Logo di header drawer: jangan dicat putih polos (logo kini berwarna) ----------
+def drawerlogo(s):
+    if "NISA_CYBER" in s:
+        return s
+    a = (
+        "                        colorFilter = if (isDarkTheme) {\n"
+        "                            ColorFilter.tint(Color.White, BlendMode.SrcIn)\n"
+        "                        } else {\n"
+        "                            null\n"
+        "                        }\n"
+    )
+    need(s, a, "colorFilter logo drawer")
+    return s.replace(a, "                        colorFilter = if (isDarkTheme) null else null, // NISA_CYBER: logo berwarna, tanpa tint\n")
+patch(f"{java}/ui/main/MainDrawer.kt", drawerlogo)
+
 # ---------- 3) (dinonaktifkan) Kartu trafik di layar utama ----------
 def screen(s):
     if "NisaTrafficCard" in s:
