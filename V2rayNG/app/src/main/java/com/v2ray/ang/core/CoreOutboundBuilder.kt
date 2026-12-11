@@ -14,6 +14,7 @@ import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.util.HttpUtil
 import com.v2ray.ang.util.JsonUtil
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.NisaForwardManager
 import com.v2ray.ang.util.SlowDnsManager
 import com.v2ray.ang.util.SshManager
 import com.v2ray.ang.util.Utils
@@ -327,7 +328,9 @@ object CoreOutboundBuilder {
     }
 
     fun populateTransportSettings(streamSettings: OutboundBean.StreamSettingsBean, profileItem: ProfileItem): String? {
-        val transport = profileItem.network.orEmpty()
+        // NISA_FWD_V1: payload sudah menyelesaikan upgrade HTTP (balasan 101 dibuang penerus), jadi Xray
+        // cukup bicara TCP mentah; HTTPUpgrade Xray sendiri akan mengirim handshake kedua dan merusak aliran.
+        val transport = if (NisaForwardManager.payloadDoesUpgrade(profileItem)) NetworkType.TCP.type else profileItem.network.orEmpty()
         val headerType = profileItem.headerType
         val host = profileItem.host
         val path = profileItem.path
@@ -445,7 +448,8 @@ object CoreOutboundBuilder {
     }
 
     fun populateTlsSettings(streamSettings: OutboundBean.StreamSettingsBean, profileItem: ProfileItem, sniExt: String?) {
-        val streamSecurity = profileItem.security.orEmpty()
+        // NISA_FWD_V1: lapisan TLS dipegang penerus (SNI sendiri), jadi Xray tidak boleh membungkus TLS lagi.
+        val streamSecurity = if (NisaForwardManager.tlsByForwarder(profileItem)) "" else profileItem.security.orEmpty()
         val allowInsecure = profileItem.insecure == true && profileItem.pinnedCA256.isNullOrEmpty()
         val sni = if (profileItem.sni.isNullOrEmpty()) {
             when {
@@ -564,6 +568,7 @@ object CoreOutboundBuilder {
     }
 
     private fun getServerAddress(profileItem: ProfileItem): String {
+        if (NisaForwardManager.needed(profileItem)) return "127.0.0.1"
         if (profileItem.slowDnsEnabled) return "127.0.0.1"
         if (Utils.isPureIpAddress(profileItem.server.orEmpty())) return profileItem.server.orEmpty()
         val domain = HttpUtil.toIdnDomain(profileItem.server.orEmpty())
@@ -574,6 +579,7 @@ object CoreOutboundBuilder {
     }
 
     private fun getServerPort(profileItem: ProfileItem): Int {
+        if (NisaForwardManager.needed(profileItem)) return NisaForwardManager.FORWARD_LOCAL_PORT
         if (profileItem.slowDnsEnabled) return SlowDnsManager.SLOW_DNS_LOCAL_PORT
         return profileItem.serverPort.orEmpty().toInt()
     }
