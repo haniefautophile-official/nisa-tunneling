@@ -1,3 +1,12 @@
+# 2.4.53
+
+- Tampilan baru Cyber Red 3D Neon: tema merah-hitam menggantikan biru. Tab MAIN dan LOG berbentuk heksagon 3D dengan
+  border dan glow merah neon, tab aktif menyala merah, tab nonaktif hitam beraksen silver.
+- Header kini "NISA" chrome silver dan "VPN" merah neon. Wallpaper hitam polos dengan perisai N merah di tengah.
+- Panel Log berbingkai merah neon (teks ping tetap hijau), dengan titik merah dan ikon tempat sampah di "HAPUS LOG".
+- Bottom bar: ikon sinyal merah dan cincin neon di tombol konek. Ikon aplikasi diganti perisai N merah.
+- Hanya perubahan tampilan: koneksi, SSH, SlowDNS, ping, profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.52
 
 - Profil VLESS, VMess, dan Trojan kini punya blok "Metode" dengan tiga pilihan yang bisa digabung: Payload, TLS, dan
