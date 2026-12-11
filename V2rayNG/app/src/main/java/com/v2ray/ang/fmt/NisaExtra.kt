@@ -18,6 +18,7 @@ object NisaExtra {
         var sd: Boolean? = null, var sdd: String? = null, var sdk: String? = null, var sdh: String? = null,
         var sdt: String? = null,
         var pl: String? = null, var tls: Boolean? = null, var sni: String? = null, var px: String? = null,
+        var tv: String? = null, var ins: Boolean? = null,
     )
 
     /** Token terenkode, atau null jika akun tidak memakai field NISA. */
@@ -28,6 +29,7 @@ object NisaExtra {
             sdt = c.slowDnsType.nullIfBlank()?.takeUnless { it.equals("Otomatis", ignoreCase = true) },
             pl = c.sshPayload.nullIfBlank(), tls = if (c.sshTls) true else null,
             sni = c.sshSni.nullIfBlank(), px = c.sshProxy.nullIfBlank(),
+            tv = c.sshTlsVer.nullIfBlank(), ins = c.sshInsecure,
         )
         if (d == Data()) return null
         return Base64.encodeToString(JsonUtil.toJson(d).toByteArray(Charsets.UTF_8), B64)
@@ -40,6 +42,7 @@ object NisaExtra {
             c.slowDnsEnabled = d.sd == true
             c.slowDnsDomain = d.sdd; c.slowDnsPubkey = d.sdk; c.slowDnsDoh = d.sdh; c.slowDnsType = d.sdt
             c.sshPayload = d.pl; c.sshTls = d.tls == true; c.sshSni = d.sni; c.sshProxy = d.px
+            c.sshTlsVer = d.tv; c.sshInsecure = d.ins
         } catch (_: Exception) {
         }
     }
