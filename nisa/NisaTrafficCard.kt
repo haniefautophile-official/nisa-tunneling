@@ -38,7 +38,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -236,38 +241,131 @@ fun NisaTrafficScreen(onBackClick: () -> Unit) {
     }
 }
 
+// ---------- Bingkai neon 3D (merah menyala, sudut potong, glow berlapis) ----------
+private fun neonChamferPath(l: Float, t: Float, r: Float, b: Float, c: Float, k: Float): Path {
+    val cx = (l + r) / 2f
+    val w = (r - l) * 0.16f
+    return Path().apply {
+        moveTo(l + c, t)
+        if (k > 0f) {
+            lineTo(cx - w, t); lineTo(cx - w + k, t - k); lineTo(cx + w - k, t - k); lineTo(cx + w, t)
+        }
+        lineTo(r - c, t); lineTo(r, t + c); lineTo(r, b - c); lineTo(r - c, b)
+        if (k > 0f) {
+            lineTo(cx + w, b); lineTo(cx + w - k, b + k); lineTo(cx - w + k, b + k); lineTo(cx - w, b)
+        }
+        lineTo(l + c, b); lineTo(l, b - c); lineTo(l, t + c)
+        close()
+    }
+}
+
+private fun neonShapePath(l: Float, t: Float, r: Float, b: Float, c: Float, k: Float, pill: Boolean): Path =
+    if (pill) Path().apply { addRoundRect(RoundRect(l, t, r, b, CornerRadius((b - t) / 2f, (b - t) / 2f))) }
+    else neonChamferPath(l, t, r, b, c, k)
+
+/**
+ * Bingkai neon 3D: glow merah berlapis, rim metalik bergradasi, garis highlight dan garis
+ * bayangan di dalam. pill = true untuk bentuk kapsul (bilah bawah, tab), bump = true untuk
+ * tonjolan trapesium di tengah sisi atas/bawah (seperti bingkai tab di desain).
+ */
+fun Modifier.nisaNeonFrame(
+    cut: Dp = 14.dp,
+    pill: Boolean = false,
+    bump: Boolean = false,
+    fill: Boolean = true,
+    inset: Dp = 6.dp
+): Modifier = this.drawBehind {
+    val g = inset.toPx()
+    val l = g
+    val t = g
+    val r = size.width - g
+    val b = size.height - g
+    if (r - l < 40f || b - t < 20f) return@drawBehind
+    val c = minOf(cut.toPx(), (b - t) / 2f, (r - l) / 2f)
+    val k = if (bump) minOf(4.dp.toPx(), g) else 0f
+    val path = neonShapePath(l, t, r, b, c, k, pill)
+    val red = Color(0xFFFF1F2D)
+
+    if (fill) {
+        drawPath(path, Brush.verticalGradient(listOf(Color(0xCC1C0507), Color(0xE6030001))))
+    }
+    // glow berlapis (luar ke dalam, makin terang)
+    for (i in 5 downTo 1) {
+        drawPath(
+            path,
+            red.copy(alpha = 0.20f / i),
+            style = Stroke(width = (2.dp + (2.6f * i).dp).toPx(), join = StrokeJoin.Round)
+        )
+    }
+    // rim utama (gradasi atas terang ke bawah gelap = kesan 3D)
+    drawPath(
+        path,
+        Brush.verticalGradient(listOf(Color(0xFFFF6B6B), Color(0xFFFF1F2D), Color(0xFFA00010)), startY = t, endY = b),
+        style = Stroke(width = 2.4.dp.toPx(), join = StrokeJoin.Round)
+    )
+    // garis highlight tipis tepat di dalam rim
+    val i1 = 2.2.dp.toPx()
+    val hl = neonShapePath(l + i1, t + i1, r - i1, b - i1, maxOf(c - i1, 0f), 0f, pill)
+    drawPath(
+        hl,
+        Brush.verticalGradient(listOf(Color(0xCCFFC2C2), Color(0x00FFC2C2)), startY = t, endY = (t + b) / 2f),
+        style = Stroke(width = 0.9.dp.toPx(), join = StrokeJoin.Round)
+    )
+    // garis bayangan gelap di dalam (kedalaman)
+    val i2 = 4.dp.toPx()
+    if (r - l > 2 * i2 + 20f && b - t > 2 * i2 + 10f) {
+        val sh = neonShapePath(l + i2, t + i2, r - i2, b - i2, maxOf(c - i2, 0f), 0f, pill)
+        drawPath(sh, Color(0x99000000), style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round))
+    }
+    // aksen terang di tengah sisi atas dan bawah
+    if (!pill) {
+        val cx = (l + r) / 2f
+        val half = (r - l) * 0.12f
+        for (y in listOf(t, b)) {
+            drawLine(red.copy(alpha = 0.35f), Offset(cx - half, y), Offset(cx + half, y), strokeWidth = 7.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(Color(0xFFFF8A8A), Offset(cx - half, y), Offset(cx + half, y), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+        }
+    }
+}
+
 /** Tab segmented "Main | Log" di layar utama (gaya dashboard). */
 @Composable
 fun NisaMainTabs(selected: Int, onSelect: (Int) -> Unit) {
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .shadow(10.dp, RoundedCornerShape(50), ambientColor = CyberCyan, spotColor = CyberCyan)
-            .clip(RoundedCornerShape(50))
-            .background(Color(0xFF0A0405))
-            .border(1.5.dp, CyberCyan.copy(alpha = 0.85f), RoundedCornerShape(50))
-            .padding(4.dp)
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .nisaNeonFrame(cut = 18.dp, bump = true)
+            .padding(horizontal = 22.dp, vertical = 16.dp)
     ) {
-        listOf("MAIN", "LOG").forEachIndexed { i, label ->
-            val on = i == selected
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (on) Brush.verticalGradient(listOf(Color(0xFFFF3B3B), Color(0xFFB3000F))) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
-                    .clickable { onSelect(i) }
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (on) Color.White else CyberMuted,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 2.sp
-                )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFF0A0405))
+                .nisaNeonFrame(pill = true, fill = false, inset = 1.dp)
+                .padding(4.dp)
+        ) {
+            listOf("MAIN", "LOG").forEachIndexed { i, label ->
+                val on = i == selected
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .then(if (on) Modifier.shadow(8.dp, RoundedCornerShape(50), ambientColor = CyberCyan, spotColor = CyberCyan) else Modifier)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (on) Brush.verticalGradient(listOf(Color(0xFFFF4A4A), Color(0xFFC40012), Color(0xFF7A000B))) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
+                        .then(if (on) Modifier.border(1.dp, Color(0xFFFF9A9A).copy(alpha = 0.7f), RoundedCornerShape(50)) else Modifier)
+                        .clickable { onSelect(i) }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        color = if (on) Color.White else CyberMuted,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
             }
         }
     }
