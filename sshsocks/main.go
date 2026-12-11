@@ -56,10 +56,28 @@ var (
 	fHandshake = flag.Int("handshake", 30, "batas waktu jabat tangan + login SSH (detik)")
 )
 
+// NISA_FWD_V1: mode penerus TCP untuk profil v2ray (VLESS/VMess/Trojan) dengan Payload/TLS/SlowDNS.
+var (
+	fForward = flag.String("forward", "", "mode penerus TCP: dengarkan di alamat ini, tiap sambungan lewat rantai connect/proxy/tls/payload (tanpa SSH)")
+	fTLSVer  = flag.String("tls-ver", "", "versi TLS: kosong=bawaan, 1.2, atau 1.3")
+	fVerify  = flag.Bool("verify", false, "verifikasi sertifikat TLS terhadap SNI (bawaan: dimatikan)")
+)
+
+// Batas waktu tiap tahap sambungan. Mode SSH tetap 20 dtk/15 dtk; mode penerus memakai -handshake
+// karena TLS dan payload yang lewat SlowDNS jauh lebih lambat dari sambungan langsung.
+var (
+	tlsTimeout   = 20 * time.Second
+	replyTimeout = 15 * time.Second
+)
+
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("[sshsocks] ")
 	flag.Parse()
+	if *fForward != "" {
+		runForward()
+		return
+	}
 	pass := os.Getenv("SSH_PASS")
 	if *fHost == "" || *fUser == "" {
 		log.Fatal("butuh -host dan -user")
@@ -183,9 +201,9 @@ func dialChain() (net.Conn, error) {
 			sni = h
 		}
 		// Verifikasi sertifikat sengaja dimatikan (SNI bug host tidak cocok dengan sertifikat).
-		// Keamanan dijaga oleh pemeriksaan sidik jari host SSH.
-		tc := tls.Client(conn, &tls.Config{ServerName: sni, InsecureSkipVerify: true})
-		_ = tc.SetDeadline(time.Now().Add(20 * time.Second))
+		// Keamanan dijaga oleh pemeriksaan sidik jari host SSH. Profil v2ray bisa menyalakannya (-verify).
+		tc := tls.Client(conn, tlsConfig(sni))
+		_ = tc.SetDeadline(time.Now().Add(tlsTimeout))
 		if err := tc.Handshake(); err != nil {
 			raw.Close()
 			return nil, fmt.Errorf("TLS: %w", err)
@@ -299,7 +317,7 @@ func sendPayload(c net.Conn, raw, host, port string) error {
 // tidak ada header yang perlu dibaca. Jika payload berisi beberapa request, balasan non-2xx
 // (mis. 301 dari CDN untuk request pertama) dilewati sampai balasan request terakhir.
 func readHTTPReply(bc *bufConn) error {
-	_ = bc.Conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	_ = bc.Conn.SetReadDeadline(time.Now().Add(replyTimeout))
 	defer bc.Conn.SetReadDeadline(time.Time{})
 	skips := payloadReqs - 1
 	n := 0
@@ -461,4 +479,62 @@ func handleSocks(c net.Conn, cl *ssh.Client) {
 	go cp(remote, c)
 	go cp(c, remote)
 	wg.Wait()
+}
+
+// tlsConfig: konfigurasi TLS klien untuk SNI tertentu. Versi dikunci bila -tls-ver diisi.
+func tlsConfig(sni string) *tls.Config {
+	cfg := &tls.Config{ServerName: sni, InsecureSkipVerify: !*fVerify}
+	switch *fTLSVer {
+	case "1.2":
+		cfg.MinVersion, cfg.MaxVersion = tls.VersionTLS12, tls.VersionTLS12
+	case "1.3":
+		cfg.MinVersion, cfg.MaxVersion = tls.VersionTLS13, tls.VersionTLS13
+	}
+	return cfg
+}
+
+// runForward: NISA_FWD_V1. Mendengarkan TCP lokal; tiap sambungan dari core (Xray) dibuatkan sambungan ke
+// server lewat rantai yang sama dengan SSH (-connect / -proxy / -tls / -payload-file), lalu data diteruskan
+// apa adanya. Balasan HTTP dari payload (mis. 101 Switching Protocols) dibaca dan dibuang oleh dialChain,
+// jadi core hanya melihat aliran setelah handshake.
+func runForward() {
+	if *fHost == "" {
+		log.Fatal("mode -forward butuh -host")
+	}
+	hs := time.Duration(*fHandshake) * time.Second
+	tlsTimeout, replyTimeout = hs, hs
+	ln, err := net.Listen("tcp", *fForward)
+	if err != nil {
+		log.Fatalf("gagal listen %s: %v", *fForward, err)
+	}
+	log.Printf("penerus siap di %s menuju %s", *fForward, *fHost)
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			log.Fatalf("accept: %v", err)
+		}
+		go forwardConn(c)
+	}
+}
+
+func forwardConn(c net.Conn) {
+	up, err := dialChain()
+	if err != nil {
+		log.Printf("gagal membuat sambungan: %v", err)
+		c.Close()
+		return
+	}
+	var once sync.Once
+	closeAll := func() {
+		once.Do(func() {
+			c.Close()
+			up.Close()
+		})
+	}
+	go func() {
+		_, _ = io.Copy(up, c)
+		closeAll()
+	}()
+	_, _ = io.Copy(c, up)
+	closeAll()
 }
