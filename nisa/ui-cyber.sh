@@ -111,15 +111,12 @@ def screen(s):
 def bottom(s):
     if "NISA_CYBER" in s:
         return s
-    imp = "import androidx.compose.foundation.background\n"
-    need(s, imp, "import background")
-    s = s.replace(imp, imp + "import androidx.compose.foundation.border\n")
     sh = "                        .shadow(elevation = 3.dp, shape = CircleShape)\n"
     need(s, sh, "shadow bar")
     s = s.replace(sh, "                        .shadow(elevation = 10.dp, shape = CircleShape, ambientColor = Color(0xFFFF1F2D), spotColor = Color(0xFFFF1F2D)) // NISA_CYBER\n")
     bg = "                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)\n"
     need(s, bg, "background bar")
-    s = s.replace(bg, bg + "                        .border(2.dp, Color(0xFFFF1F2D).copy(alpha = 0.9f), CircleShape)\n")
+    s = s.replace(bg, bg + "                        .nisaNeonFrame(pill = true, fill = false, inset = 1.5.dp)\n")
     ta = "                            textAlign = TextAlign.Start,\n"
     need(s, ta, "textAlign status")
     return s.replace(ta, "                            color = Color(0xFFF2F2F2),\n" + ta)
@@ -179,19 +176,13 @@ def appbar(s):
     return s.replace(a, new)
 patch(f"{java}/ui/compose/Components.kt", appbar)
 
-# ---------- 8) Kartu server: bingkai merah neon tipis ----------
+# ---------- 8) Kartu server: bingkai neon 3D (modifier nisaNeonFrame ada di NisaTrafficCard.kt, package sama) ----------
 def serverrow(s):
     if "NISA_ROWCARD" in s:
         return s
     a = "            .height(IntrinsicSize.Min)\n            .semantics {\n                if (selectedStateDescription != null) {\n"
     need(s, a, "Row ServerListItem")
-    s = s.replace(a, "            .height(IntrinsicSize.Min)\n            .border(1.5.dp, Color(0xFFFF1F2D).copy(alpha = 0.75f), RoundedCornerShape(12.dp)) // NISA_ROWCARD\n            .semantics {\n                if (selectedStateDescription != null) {\n")
-    imp = "import androidx.compose.foundation.background\n"
-    need(s, imp, "import background")
-    s = s.replace(imp, imp + "import androidx.compose.foundation.border\n", 1)
-    imp2 = "import androidx.compose.foundation.shape.CircleShape\n"
-    need(s, imp2, "import CircleShape")
-    return s.replace(imp2, imp2 + "import androidx.compose.foundation.shape.RoundedCornerShape\n", 1)
+    return s.replace(a, "            .height(IntrinsicSize.Min)\n            .padding(horizontal = 4.dp, vertical = 4.dp)\n            .nisaNeonFrame(cut = 12.dp) // NISA_ROWCARD\n            .padding(horizontal = 6.dp, vertical = 6.dp)\n            .semantics {\n                if (selectedStateDescription != null) {\n")
 patch(f"{java}/ui/main/MainServerPager.kt", serverrow)
 PY
 echo "ui-cyber selesai"
