@@ -62,10 +62,10 @@ import com.v2ray.ang.util.NisaTraffic
 import com.v2ray.ang.util.TunnelLog
 import java.util.Locale
 
-private val CyberCyan = Color(0xFF00E5FF)
-private val CyberPink = Color(0xFFFF2BD6)
+private val CyberCyan = Color(0xFFFF1F2D) // aksen utama (merah)
+private val CyberPink = Color(0xFFC9CED6) // aksen kedua (perak)
 private val CyberGreen = Color(0xFF39FF88)
-private val CyberMuted = Color(0xFF8FA6C4)
+private val CyberMuted = Color(0xFFA89B9D)
 private const val MAX_POINTS = 40
 
 private fun formatSpeed(bytesPerSecond: Double): String = when {
@@ -79,8 +79,8 @@ private fun Modifier.neonCard(): Modifier {
     return this
         .shadow(14.dp, shape, ambientColor = CyberCyan, spotColor = CyberCyan)
         .clip(shape)
-        .background(Brush.verticalGradient(listOf(Color(0xE60E1A33), Color(0xE6060B18))))
-        .border(1.dp, Brush.linearGradient(listOf(CyberCyan.copy(alpha = 0.85f), CyberPink.copy(alpha = 0.6f))), shape)
+        .background(Brush.verticalGradient(listOf(Color(0xE61A0708), Color(0xE6050101))))
+        .border(1.dp, Brush.linearGradient(listOf(CyberCyan.copy(alpha = 0.85f), CyberCyan.copy(alpha = 0.35f))), shape)
 }
 
 @Composable
@@ -243,9 +243,10 @@ fun NisaMainTabs(selected: Int, onSelect: (Int) -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
+            .shadow(10.dp, RoundedCornerShape(50), ambientColor = CyberCyan, spotColor = CyberCyan)
             .clip(RoundedCornerShape(50))
-            .background(Color(0xFF0B1426))
-            .border(1.dp, CyberCyan.copy(alpha = 0.35f), RoundedCornerShape(50))
+            .background(Color(0xFF0A0405))
+            .border(1.5.dp, CyberCyan.copy(alpha = 0.85f), RoundedCornerShape(50))
             .padding(4.dp)
     ) {
         listOf("MAIN", "LOG").forEachIndexed { i, label ->
@@ -254,15 +255,15 @@ fun NisaMainTabs(selected: Int, onSelect: (Int) -> Unit) {
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(50))
-                    .background(if (on) CyberCyan.copy(alpha = 0.22f) else Color.Transparent)
+                    .background(if (on) Brush.verticalGradient(listOf(Color(0xFFFF3B3B), Color(0xFFB3000F))) else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent)))
                     .clickable { onSelect(i) }
                     .padding(vertical = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = label,
-                    color = if (on) CyberCyan else CyberMuted,
-                    fontSize = 13.sp,
+                    color = if (on) Color.White else CyberMuted,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     letterSpacing = 2.sp
@@ -334,7 +335,7 @@ private fun NisaLogView(modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF040812))
+            .background(Color(0xFF050102))
             .verticalScroll(scroll)
             .padding(10.dp)
     ) {
@@ -369,7 +370,7 @@ private fun NisaLogView(modifier: Modifier = Modifier) {
             }
             Text(
                 text = if (lines.isEmpty()) "Belum ada log. Sambungkan profil." else lines.joinToString("\n"),
-                color = CyberGreen,
+                color = Color(0xFFE6E6E6),
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
                 fontFamily = FontFamily.Monospace
