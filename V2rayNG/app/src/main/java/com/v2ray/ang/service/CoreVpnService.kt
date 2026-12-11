@@ -23,6 +23,7 @@ import com.v2ray.ang.handler.NotificationManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.root.RootLanSharing
 import com.v2ray.ang.util.LogUtil
+import com.v2ray.ang.util.NisaForwardManager
 import com.v2ray.ang.util.SlowDnsManager
 import com.v2ray.ang.util.SshManager
 import com.v2ray.ang.util.Utils
@@ -63,6 +64,11 @@ class CoreVpnService : VpnService(), ServiceControl {
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to stop SlowDNS", e)
         }
+        try {
+            NisaForwardManager.stop()
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "StartCore-VPN: Failed to stop payload/TLS forwarder", e)
+        }
 
         if (isRunning) {
             try {
@@ -93,6 +99,7 @@ class CoreVpnService : VpnService(), ServiceControl {
             return START_NOT_STICKY
         }
         startSlowDnsIfNeeded()
+        startForwardIfNeeded()
         startSshIfNeeded()
         startService()
         return START_STICKY
@@ -270,6 +277,23 @@ class CoreVpnService : VpnService(), ServiceControl {
             }
         } catch (e: Exception) {
             LogUtil.e(AppConfig.TAG, "StartCore-VPN: Error in startSshIfNeeded", e)
+        }
+    }
+
+    /** NISA_FWD_V1: profil VLESS/VMess/Trojan dengan Payload atau TLS menjalankan penerus lokal di depan Xray. */
+    private fun startForwardIfNeeded() {
+        try {
+            val id = MmkvManager.getSelectServer()
+            val profile = if (id.isNullOrEmpty()) null else MmkvManager.decodeServerConfig(id)
+            if (profile != null && NisaForwardManager.needed(profile)) {
+                LogUtil.i(AppConfig.TAG, "StartCore-VPN: Starting payload/TLS forwarder, type=${profile.configType}")
+                NisaForwardManager.start(this, profile)
+            } else {
+                // Profil ini tidak memakainya: pastikan penerus sisa profil sebelumnya tidak masih jalan.
+                NisaForwardManager.stop()
+            }
+        } catch (e: Exception) {
+            LogUtil.e(AppConfig.TAG, "StartCore-VPN: Error in startForwardIfNeeded", e)
         }
     }
 
