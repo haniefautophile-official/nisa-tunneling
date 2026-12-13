@@ -722,6 +722,11 @@ jobs:
               'segment.fastack != 0xFFFFFFFF && newSegsCount == 0 {',
               'segment.fastack != 0xFFFFFFFF && newSegsCount == 0 && kcp.fastresend > 0 {',
               'early retransmit ikut resend')
+          # antrean respons 100 -> 1024: saat ramai, respons dibuang kalau antrean ini penuh (NISA-DIAG drop ch)
+          sub('vaydns-server/main.go',
+              'ch := make(chan *record, 100)',
+              'ch := make(chan *record, 1024)',
+              'antrean respons server')
           sub('vaydns-server/main.go',
               'conn.SetNoDelay(1, 10, 2, 1)',
               'conn.SetNoDelay(1, 10, nisaResend(), 1)',
