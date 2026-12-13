@@ -749,6 +749,37 @@ jobs:
           """)
           PY
 
+      - name: Dial DoT/DoH lewat IP (NISA_DIAL_IP), karena Go di Android tidak punya DNS sistem
+        working-directory: vaydns
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+
+          p = pathlib.Path("client/utls.go")
+          s = p.read_text()
+
+          a = '\t"net/url"\n\t"strings"\n'
+          assert s.count(a) == 1, f"import: {s.count(a)}x"
+          s = s.replace(a, '\t"net/url"\n\t"os"\n\t"strings"\n')
+
+          b = '\tdialer := &net.Dialer{}\n\tconn, err := dialer.DialContext(ctx, network, addr)\n'
+          assert s.count(b) == 1, f"dial: {s.count(b)}x"
+          c = (
+              '\t// NISA_DIAL_IP: nama host diterjemahkan oleh aplikasi (Go di Android tidak punya DNS sistem).\n'
+              '\t// SNI dan verifikasi sertifikat tetap memakai nama host asli (config.ServerName di atas).\n'
+              '\tif ip := os.Getenv("NISA_DIAL_IP"); ip != "" {\n'
+              '\t\tif h, port, e := net.SplitHostPort(addr); e == nil && net.ParseIP(h) == nil {\n'
+              '\t\t\taddr = net.JoinHostPort(ip, port)\n'
+              '\t\t}\n'
+              '\t}\n'
+          )
+          s = s.replace(b, c + b)
+          p.write_text(s)
+          print("ok: NISA_DIAL_IP")
+          PY
+
       - name: Kompilasi arm64-v8a dan armeabi-v7a
         working-directory: vaydns
         env:
