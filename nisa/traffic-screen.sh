@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Layar Trafik & Log terpisah + menu di drawer. Idempotent. Jalankan setelah branding.sh.
+# Layar Trafik & Log (tanpa menu di drawer; dipakai tab LOG). Idempotent. Jalankan setelah branding.sh.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="V2rayNG/app/src/main"
@@ -28,24 +28,6 @@ def manifest(s):
     return s.replace(a, '        <activity\n            android:name=".ui.NisaTrafficActivity"\n            android:exported="false" />\n' + a)
 patch(f"{app}/AndroidManifest.xml", manifest)
 
-def drawer(s):
-    if "Traffic(" in s: return s
-    e = "    Contact(R.drawable.ic_about_24dp, R.string.title_nisa_contact),\n"
-    assert s.count(e) == 1, "entri Contact di enum drawer tidak ditemukan"
-    s = s.replace(e, "    Traffic(R.drawable.ic_logcat_24dp, R.string.title_nisa_traffic),\n" + e)
-    l = "    MainDestination.Contact,\n"
-    assert s.count(l) == 1, "MainDestination.Contact di daftar drawer tidak ditemukan"
-    return s.replace(l, "    MainDestination.Traffic,\n" + l)
-patch(f"{java}/ui/main/MainDrawer.kt", drawer)
-
-def main(s):
-    if "NisaTrafficActivity" in s: return s
-    a = "            MainDestination.Contact -> Intent(this, NisaContactActivity::class.java)\n"
-    assert s.count(a) == 1, "routing Contact di MainActivity tidak ditemukan"
-    s = s.replace(a, "            MainDestination.Traffic -> Intent(this, NisaTrafficActivity::class.java)\n" + a)
-    i = "import com.v2ray.ang.ui.NisaContactActivity\n"
-    assert s.count(i) == 1, "import NisaContactActivity tidak ditemukan"
-    return s.replace(i, i + "import com.v2ray.ang.ui.NisaTrafficActivity\n")
-patch(f"{java}/ui/main/MainActivity.kt", main)
+# NISA: menu "Trafik & Log" tidak lagi ada di drawer; kartu trafik + log kini di tab LOG layar utama (lihat log-tab.sh)
 PY
 echo "traffic-screen selesai"
