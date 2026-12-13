@@ -131,7 +131,7 @@ private fun StatusChip(isRunning: Boolean) {
  * status AKTIF ditentukan dari ada/tidaknya broadcast terbaru.
  */
 @Composable
-fun NisaTrafficScreen(onBackClick: () -> Unit) {
+fun NisaTrafficPanel(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var up by remember { mutableStateOf(0.0) }
     var down by remember { mutableStateOf(0.0) }
@@ -194,20 +194,9 @@ fun NisaTrafficScreen(onBackClick: () -> Unit) {
         }
     }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets(0),
-        topBar = {
-            AppTopBar(
-                title = stringResource(R.string.title_nisa_traffic),
-                onBackClick = onBackClick
-            )
-        }
-    ) { innerPadding ->
+    run {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(12.dp)
+            modifier = modifier
         ) {
             Column(
                 modifier = Modifier
@@ -244,6 +233,29 @@ fun NisaTrafficScreen(onBackClick: () -> Unit) {
             Spacer(Modifier.height(12.dp))
 
             NisaLogPanel(Modifier.fillMaxWidth().weight(1f))
+        }
+    }
+}
+
+/** Layar penuh lama (tidak lagi ada di sidebar); isinya sama dengan panel di tab LOG. */
+@Composable
+fun NisaTrafficScreen(onBackClick: () -> Unit) {
+    Scaffold(
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            AppTopBar(
+                title = stringResource(R.string.title_nisa_traffic),
+                onBackClick = onBackClick
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(12.dp)
+        ) {
+            NisaTrafficPanel(Modifier.fillMaxWidth().weight(1f))
             NavigationBarsSpacer()
         }
     }
