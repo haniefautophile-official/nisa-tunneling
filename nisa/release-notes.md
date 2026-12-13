@@ -1,5 +1,3 @@
-# 2.4.56
+# 2.4.57
 
-- Kartu Trafik (kecepatan + grafik) kembali berjalan.
-- Menu "Trafik & Log" dihapus dari sidebar. Kartu Trafik kini ada di tab LOG layar utama, di atas kotak log.
-- Profil, format .nisa, dan pengaturan lama tidak berubah.
+- Perbaikan angka unggah di kartu Trafik yang selalu 0 B/s.
