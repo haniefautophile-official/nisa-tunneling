@@ -19,7 +19,6 @@ import com.v2ray.ang.extension.toSpeedString
 import com.v2ray.ang.helper.NotificationHelper
 import com.v2ray.ang.ui.main.MainActivity
 import com.v2ray.ang.util.LogUtil
-import com.v2ray.ang.util.NisaTraffic
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,17 +39,12 @@ object NotificationManager {
     private var speedNotificationJob: Job? = null
     private var mNotificationManager: NotificationManager? = null
 
-    // NISA_TRAFFIC_GATE: pengukuran trafik berjalan terus selama core hidup (layar mati pun), karena pengaman
-    // restart SlowDNS (NisaTraffic.recentlyActive) bergantung padanya. Yang bisa berhenti hanya tampilan notifikasi.
-    @Volatile
-    private var notifyPaused = false
-
     /**
-     * Starts the speed measurement (and the speed notification text when enabled in settings).
+     * Starts the speed notification.
      * @param currentConfig The current profile configuration.
      */
     fun startSpeedNotification() {
-        notifyPaused = false
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) != true) return
         if (speedNotificationJob != null || CoreServiceManager.isRunning() == false) return
 
         var lastZeroSpeed = false
@@ -149,9 +143,11 @@ object NotificationManager {
      * Stops the speed notification.
      */
     fun stopSpeedNotification() {
-        // NISA_TRAFFIC_GATE: job pengukuran tidak dibatalkan (layar mati), hanya teks notifikasi yang dikosongkan
-        notifyPaused = true
-        if (speedNotificationJob != null) updateNotification("", 0, 0)
+        speedNotificationJob?.let {
+            it.cancel()
+            speedNotificationJob = null
+            updateNotification("", 0, 0)
+        }
     }
 
     /**
@@ -270,10 +266,7 @@ object NotificationManager {
         val proxyTotal = proxyUplink + proxyDownlink
         val directTotal = directUplink + directDownlink
         val zeroSpeed = proxyTotal + directTotal == 0L
-        // NISA_TRAFFIC_GATE: laporkan kecepatan trafik proxy ke penjaga restart SlowDNS / mode pesawat
-        NisaTraffic.publish(null, proxyUplink / sinceLastQueryInSeconds, proxyDownlink / sinceLastQueryInSeconds)
-        val showText = !notifyPaused && MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) == true
-        if (showText && (!zeroSpeed || !lastZeroSpeed)) {
+        if (!zeroSpeed || !lastZeroSpeed) {
             val text = StringBuilder()
             appendSpeedString(
                 text, AppConfig.TAG_PROXY,
