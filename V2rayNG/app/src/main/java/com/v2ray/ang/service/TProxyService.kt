@@ -35,6 +35,13 @@ class TProxyService(
         @Suppress("FunctionName")
         private external fun TProxyGetStats(): LongArray?
 
+        /** NISA: [paketKeluar, byteKeluar, paketMasuk, byteMasuk] dari tunnel, total sejak tunnel jalan. */
+        fun nisaStats(): LongArray? = try {
+            TProxyGetStats()
+        } catch (_: Throwable) {
+            null
+        }
+
         init {
             System.loadLibrary("hev-socks5-tunnel")
         }
