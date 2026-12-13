@@ -1,3 +1,19 @@
+# 2.4.55
+
+- Pesan kegagalan SSH lebih jelas: bila server menutup koneksi setelah tahap login dimulai (biasanya akun SSH
+  kedaluwarsa, terkunci, atau ditolak server), tab Log kini menambahkan petunjuk untuk memeriksa akun. Pesan asli
+  tetap tampil. Server tanpa banner login tidak memicu petunjuk ini.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
+# 2.4.54
+
+- Perbaikan koneksi putus saat trafik padat (mis. speedtest) lewat SlowDNS: pengaman "sedang ada transfer" yang
+  seharusnya menahan restart SlowDNS dan mode pesawat ternyata tidak pernah menerima data kecepatan, jadi ping gagal
+  sesaat saat jalur penuh bisa memicu restart yang memutus semua koneksi. Sekarang kecepatan trafik diukur terus
+  selama koneksi hidup (termasuk layar mati) dan restart ditunda selama ada transfer.
+- Pengaturan notifikasi kecepatan tidak berubah: teks kecepatan tetap hanya muncul bila diaktifkan.
+- Profil, format .nisa, dan pengaturan lama tidak berubah.
+
 # 2.4.53
 
 - Tampilan baru Cyber Red 3D Neon: tema merah-hitam menggantikan biru. Tab MAIN dan LOG berbentuk heksagon 3D dengan
