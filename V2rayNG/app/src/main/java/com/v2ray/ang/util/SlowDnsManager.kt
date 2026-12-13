@@ -334,6 +334,24 @@ object SlowDnsManager {
 
     private fun key(p: Params) = p.domain + "|" + networkKey(p.context)
 
+    /**
+     * Klien Go (libdnstt) di Android tidak punya DNS sistem ("lookup ... on [::1]:53: connection refused"),
+     * jadi nama host DoT/DoH diterjemahkan di sini lalu diberikan lewat NISA_DIAL_IP.
+     * SNI dan verifikasi sertifikat tetap memakai nama host. Null kalau host kosong, sudah berupa IP, atau gagal.
+     */
+    private fun resolveDialIp(host: String): String? {
+        val h = host.trim().trim('[', ']')
+        if (h.isEmpty() || h.all { it.isDigit() || it == '.' || it == ':' }) return null
+        return try {
+            val ip = java.net.InetAddress.getAllByName(h).firstOrNull { it is Inet4Address }?.hostAddress
+            TunnelLog.add("SlowDNS: $h -> ${ip ?: "tidak ada IPv4"}")
+            ip
+        } catch (e: Exception) {
+            TunnelLog.add("SlowDNS: gagal menerjemahkan $h: ${e.message}")
+            null
+        }
+    }
+
     private fun launchLocked(p: Params) {
         launchedAt = System.currentTimeMillis()
         val binary = File(p.context.applicationInfo.nativeLibraryDir, "libdnstt.so")
@@ -361,9 +379,17 @@ object SlowDnsManager {
         fixedQname = false
         var qnameOverride: Int? = null
         autoDns = false
+        var dialIp: String? = null
         when {
-            p.doh.startsWith("http", ignoreCase = true) -> cmd += listOf("-doh", p.doh)
-            p.doh.startsWith("tls://", ignoreCase = true) -> cmd += listOf("-dot", p.doh.substring(6))
+            p.doh.startsWith("http", ignoreCase = true) -> {
+                cmd += listOf("-doh", p.doh)
+                dialIp = resolveDialIp(try { java.net.URI(p.doh).host.orEmpty() } catch (_: Exception) { "" })
+            }
+            p.doh.startsWith("tls://", ignoreCase = true) -> {
+                val dot = p.doh.substring(6)
+                cmd += listOf("-dot", dot)
+                dialIp = resolveDialIp(dot.substringBeforeLast(':'))
+            }
             else -> {
                 // Mode UDP: "alamat[:port]" boleh diikuti "|rps=..,workers=..,timeout=..,shared=1" (lihat SlowDnsUdpOptions).
                 val udp = SlowDnsUdpOptions.parse(p.doh, UDP_TIMEOUT)
@@ -411,6 +437,7 @@ object SlowDnsManager {
 
         try {
             val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+            dialIp?.let { pb.environment()["NISA_DIAL_IP"] = it }
             // libdnstt dibangun GOOS=linux, jadi Go tidak tahu folder CA Android -> DoH gagal "x509: unknown authority".
             // Tunjukkan folder CA sistem Android (Android 14+ di /apex, versi lama di /system; yang tidak ada diabaikan).
             pb.environment()["SSL_CERT_DIR"] =
