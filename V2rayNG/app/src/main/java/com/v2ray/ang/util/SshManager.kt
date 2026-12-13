@@ -141,6 +141,8 @@ object SshManager {
 
     private fun superviseLoop(ctx: Context, profile: ProfileItem, gen: Int) {
         var fails = 0
+        // NISA_SSH_HINT: petunjuk akun ditolak hanya dicatat sekali per rangkaian percobaan gagal
+        var hinted = false
         while (active(gen)) {
             kick = false
             try { File(ctx.filesDir, "ssh_banner.txt").delete() } catch (_: Exception) { }
@@ -148,6 +150,7 @@ object SshManager {
             if (launched.fatal) return
             val p = launched.process
             var connectedAt = 0L
+            var sawBanner = false
             var code = -1
             if (p != null) {
                 try {
@@ -156,6 +159,7 @@ object SshManager {
                             // Banner server SSH disimpan untuk kotak log di layar utama
                             val rawLine = line.removePrefix("[sshsocks] ")
                             if (rawLine.startsWith("banner: ")) {
+                                sawBanner = true
                                 try { File(ctx.filesDir, "ssh_banner.txt").appendText(stripHtml(rawLine.removePrefix("banner: ")).let { if (it.isEmpty()) "" else it + "\n" }) } catch (_: Exception) { }
                             }
                             if (line.contains("SOCKS5 siap")) {
@@ -169,6 +173,13 @@ object SshManager {
                             } else if (!rawLine.startsWith("banner: ")) {
                                 TunnelLog.essential("SSH: " + line.removePrefix("[sshsocks] "))
                             }
+                            // NISA_SSH_HINT: banner server sudah diterima (tahap login dimulai) lalu koneksi ditutup tanpa
+                            // pesan sandi salah: biasanya server menolak akun (kedaluwarsa, terkunci, atau batas login).
+                            // Pesan asli helper tetap tampil; ini hanya tambahan petunjuk. Server tanpa banner tidak terdeteksi.
+                            if (sawBanner && !hinted && line.contains("handshake failed") && line.contains("EOF")) {
+                                hinted = true
+                                TunnelLog.add("SSH: server menutup koneksi setelah tahap login dimulai. Periksa akun SSH: mungkin kedaluwarsa, terkunci, atau ditolak server.")
+                            }
                         }
                     }
                 } catch (_: Exception) {
@@ -177,7 +188,10 @@ object SshManager {
             }
             if (!active(gen)) return
             // Sesi yang sempat stabil dianggap sehat: hitungan gagal mulai dari awal
-            if (connectedAt > 0 && System.currentTimeMillis() - connectedAt >= STABLE_MS) fails = 0
+            if (connectedAt > 0 && System.currentTimeMillis() - connectedAt >= STABLE_MS) {
+                fails = 0
+                hinted = false
+            }
             // Sambung ulang diminta pemulihan mode pesawat: mulai dari awal tanpa jeda
             if (kick) {
                 fails = 0
