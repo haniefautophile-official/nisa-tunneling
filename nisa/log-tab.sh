@@ -35,7 +35,7 @@ def screen(s):
         "                        .padding(top = innerPadding.calculateTopPadding(), start = 8.dp, end = 8.dp)\n"
         "                ) {\n"
         "                    NisaMainTabs(nisaTab) { nisaTab = it }\n"
-        "                    NisaLogPanel(\n"
+        "                    NisaTrafficPanel(\n"
         "                        Modifier\n"
         "                            .weight(1f)\n"
         "                            .fillMaxWidth()\n"
