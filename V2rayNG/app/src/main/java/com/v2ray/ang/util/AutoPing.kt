@@ -24,6 +24,12 @@ object AutoPing {
     // Bawaan seperti HTTP Custom: www.google.com, balasan 204. Tujuan lain (mis. dns.google) membalas 200.
     private const val DEFAULT_URL = "http://www.google.com/generate_204"
     private const val DEFAULT_INTERVAL = 1
+    // NISA_PERF_V2: ping berkala bawaan 2 dtk (dulu 0,1 dtk = 10 permintaan/dtk, membuat CPU dan radio terus aktif).
+    // Begitu ada ping gagal/lambat, ping dipercepat sementara (BURST_MS) supaya pemulihan tetap cepat.
+    private const val DEFAULT_INTERVAL_MS = 2_000
+    private const val SLOW_PING_MS = 1_500L
+    private const val BURST_MS = 500
+    private const val BURST_COUNT = 6
     // SlowDNS: bila ping gagal terus selama ini, mode pesawat tetap dijalankan walau tahap restart dnstt
     // tidak pernah sempat jalan (dnstt yang terus relaunch membuat masa tenggang 60 detik tak pernah habis).
     private const val SLOWDNS_STUCK_MS = 75_000L
@@ -117,10 +123,10 @@ object AutoPing {
             .let { if (it.contains("gstatic", true)) DEFAULT_URL else it }
 
     // NISA_PERF_V1: hasil dalam milidetik. Kolom pengguna dalam detik, boleh desimal ("0.5" atau "0,5");
-    // kosong/tidak valid = 100 ms (0,1 dtk), semua protokol. Rentang 0,1..3600 dtk.
+    // kosong/tidak valid = 2 dtk (NISA_PERF_V2), semua protokol. Rentang 0,1..3600 dtk.
     private fun currentInterval(): Int =
         MmkvManager.decodeSettingsString(KEY_INTERVAL, "")?.trim()?.replace(',', '.')?.toDoubleOrNull()
-            ?.takeIf { !it.isNaN() }?.coerceIn(0.1, 3600.0)?.let { (it * 1000).toInt() } ?: 100
+            ?.takeIf { !it.isNaN() }?.coerceIn(0.1, 3600.0)?.let { (it * 1000).toInt() } ?: DEFAULT_INTERVAL_MS
 
     private fun hostOf(url: String): String = try { URL(url).host } catch (_: Exception) { url }
 
@@ -141,6 +147,7 @@ object AutoPing {
         var wasEnabled = false
         var lastUrl = ""
         var lastInterval = -1
+        var burst = 0 // NISA_PERF_V2
         if (!pause(2000)) return
         while (gen == generation) {
             if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false)) {
@@ -159,6 +166,7 @@ object AutoPing {
                 failStart = 0L
             }
             if (pingKeep(url)) { // NISA_PING_KEEP
+                burst = if (lastPingMs >= SLOW_PING_MS) BURST_COUNT else maxOf(0, burst - 1) // NISA_PERF_V2
                 fails = 0
                 dnsRestarted = false
                 failStart = 0L
@@ -166,6 +174,7 @@ object AutoPing {
             } else if (System.currentTimeMillis() < graceUntil) {
                 // NISA_RESTART_GRACE: dnstt baru dimulai ulang, gagal di masa ini belum dihitung
             } else {
+                burst = BURST_COUNT // NISA_PERF_V2
                 fails++
                 if (failStart == 0L) failStart = System.currentTimeMillis()
             }
@@ -191,8 +200,9 @@ object AutoPing {
             // Tunggu per detik supaya perubahan tujuan/interval di pengaturan langsung berlaku
             // NISA_PERF_V1: interval dalam milidetik, dicek tiap 100 ms
             var waited = 0
-            while (waited < interval && gen == generation) {
-                val step = minOf(100, interval - waited)
+            val waitMs = if (burst > 0) minOf(interval, BURST_MS) else interval // NISA_PERF_V2
+            while (waited < waitMs && gen == generation) {
+                val step = minOf(100, waitMs - waited)
                 if (!pause(step.toLong())) return
                 waited += step
                 if (!MmkvManager.decodeSettingsBool(KEY_ENABLED, false) || currentUrl() != url) break
@@ -307,6 +317,8 @@ object AutoPing {
     private val keepLock = Any()
     @Volatile
     private var lastOkLogAt = 0L // NISA_PERF_V1
+    @Volatile
+    private var lastPingMs = 0L // NISA_PERF_V2: lama ping sukses terakhir (ms)
     @Volatile
     private var keepSock: Socket? = null
     @Volatile
@@ -445,10 +457,11 @@ object AutoPing {
                 }
                 if (!reusable) closeKeep()
                 val ok = codeInt in 200..399
+                lastPingMs = ms
                 // NISA_PERF_V1: tulis ke berkas log paling sering sekali per 1 dtk bila OK; yang gagal selalu dicatat
                 val nowMs = System.currentTimeMillis()
                 if (!ok) lastOkLogAt = 0L
-                if (!ok || nowMs - lastOkLogAt >= 1_000L || TunnelLog.isDetail()) {
+                if (!ok || ms >= SLOW_PING_MS || nowMs - lastOkLogAt >= 1_000L || TunnelLog.isDetail()) {
                     if (ok) lastOkLogAt = nowMs
                     TunnelLog.add(if (ok) "Ping $code OK (${ms}ms)" else "Ping $code (${ms}ms)")
                 }
