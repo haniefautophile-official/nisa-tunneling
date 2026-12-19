@@ -75,7 +75,7 @@ def ssh(s):
 patch(f"{java}/util/SshManager.kt", ssh)
 # ---------- 3) Pengaturan: label interval ping ----------
 def settings(s):
-    if "kosong = 0,1" in s:
+    if "kosong = 0,1" in s or "kosong = 2" in s:
         return s
     return rep(s, "Interval auto ping, detik (kosong = 1, minimal 1)",
                   "Interval auto ping, detik (kosong = 0,1 dtk, minimal 1)", "label interval")
