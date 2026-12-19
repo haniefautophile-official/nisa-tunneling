@@ -302,7 +302,10 @@ object SlowDnsManager {
      * menjatuhkan paket (misalnya DNS umum yang diblok operator) dibuang otomatis. Hasil disimpan per jaringan,
      * jadi sambung ulang tidak mengulang uji. Kalau tidak ada yang lolos, pakai alamat yang diisi saja.
      */
-    private fun pickHealthyResolvers(p: Params, candidates: List<String>, typed: List<String>, fresh: Boolean = false): List<String> {
+    private fun pickHealthyResolvers(
+        p: Params, candidates: List<String>, typed: List<String>, fresh: Boolean = false,
+        emptyIfNone: Boolean = false, earlyGood: Int = 0, // NISA_RESOLVER_V2
+    ): List<String> {
         val cacheKey = key(p) + "|" + candidates.joinToString(",")
         if (!fresh) synchronized(probeCache) { probeCache[cacheKey]?.let { return it } }
         val qtype = probeQtype()
@@ -311,14 +314,23 @@ object SlowDnsManager {
             thread(isDaemon = true, name = "nisa-slowdns-probe") { results += probeOne(a, p.domain, qtype) }
         }
         val deadline = System.currentTimeMillis() + PROBE_COUNT * (PROBE_TIMEOUT_MS + PROBE_GAP_MS) + 500
-        for (w in workers) {
-            val left = deadline - System.currentTimeMillis()
-            if (left > 0) try { w.join(left) } catch (_: InterruptedException) { }
+        if (earlyGood > 0) {
+            // NISA_RESOLVER_V2: daftar panjang berisi banyak resolver mati; berhenti menunggu begitu cukup resolver sehat
+            while (System.currentTimeMillis() < deadline) {
+                val snap = synchronized(results) { results.toList() }
+                if (snap.size >= candidates.size || snap.count { it.replies >= PROBE_MIN_OK } >= earlyGood) break
+                try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+            }
+        } else {
+            for (w in workers) {
+                val left = deadline - System.currentTimeMillis()
+                if (left > 0) try { w.join(left) } catch (_: InterruptedException) { }
+            }
         }
         val done = synchronized(results) { results.toList() }
         val good = done.filter { it.replies >= PROBE_MIN_OK }.sortedBy { it.medianMs }
         val chosen = if (good.isEmpty()) {
-            typed
+            if (emptyIfNone) emptyList() else typed // NISA_RESOLVER_V2
         } else {
             val best = good.first().medianMs
             good.filter { it.medianMs <= maxOf(best * 3, best + 400) }.map { it.addr }.take(POOL_MAX)
@@ -585,6 +597,16 @@ object SlowDnsManager {
     // IP DNS operator berubah mengikuti SIM, jaringan, dan wilayah, jadi dideteksi ulang di setiap (re)launch dan
     // setiap kali jaringan berubah. DNS publik hanya dipakai kalau DNS operator tidak ada atau tidak membalas.
     private val AUTO_FALLBACK_DNS = listOf("8.8.8.8:53", "1.1.1.1:53")
+    // NISA_RESOLVER_V2: daftar cadangan, hanya diuji kalau DNS operator + 8.8.8.8 + 1.1.1.1 tidak ada yang sehat
+    // (mis. DNS operator di lokasi itu mati/dibatasi, atau DNS publik diblok). Semuanya diuji paralel ke domain
+    // tunnel; yang tidak membalas dibuang, jadi alamat yang tidak berlaku di suatu operator tidak merusak apa pun.
+    private val EXTRA_RESOLVERS = listOf(
+        // DNS operator (dari contoh di SlowDnsUdpOptions): Telkomsel dan XL
+        "112.215.198.254:53", "202.152.254.65:53", "202.152.254.67:53", "202.152.254.89:53", "202.152.254.91:53",
+        // DNS publik
+        "8.8.4.4:53", "1.0.0.1:53", "9.9.9.9:53", "149.112.112.112:53", "208.67.222.222:53", "208.67.220.220:53",
+        "94.140.14.14:53", "185.228.168.9:53", "64.6.64.6:53", "77.88.8.8:53",
+    )
     @Volatile private var autoDns = false
     @Volatile private var autoDnsSig = ""
     private var netCb: ConnectivityManager.NetworkCallback? = null
@@ -604,7 +626,12 @@ object SlowDnsManager {
         // Operator + DNS publik diuji bersama; resolver yang lolos dipakai bergantian. Kalau tidak ada yang lolos,
         // semua kandidat dipakai (lebih baik pelan daripada dnstt tanpa resolver).
         val candidates = (op + AUTO_FALLBACK_DNS).distinct().take(POOL_MAX)
-        val chosen = pickHealthyResolvers(p, candidates, candidates, fresh = true)
+        var chosen = pickHealthyResolvers(p, candidates, candidates, fresh = true, emptyIfNone = true) // NISA_RESOLVER_V2
+        if (chosen.isEmpty()) {
+            TunnelLog.add("SlowDNS Otomatis: resolver utama tidak membalas, mencoba daftar cadangan")
+            val extra = EXTRA_RESOLVERS.filter { it !in candidates }
+            chosen = pickHealthyResolvers(p, extra, candidates, fresh = true, earlyGood = 2)
+        }
         TunnelLog.add("SlowDNS Otomatis: dipakai ${chosen.joinToString(" ") { it.removeSuffix(":53") }}")
         return chosen
     }
