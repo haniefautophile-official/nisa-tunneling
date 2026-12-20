@@ -73,6 +73,7 @@ fun MainScreen(
     var shareTarget by remember { mutableStateOf<Triple<String, ProfileItem, Boolean>?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
     var shareKindTarget by remember { mutableStateOf<Pair<String, ShareKind>?>(null) }
+    var nisaNoteTarget by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // NISA_NOTE_V1: guid + terkunci
     val removeServer: (String, String) -> Unit = { guid, profileName ->
         if (confirmRemove) {
             showRemoveConfirm = ServerDeleteTarget(guid, profileName)
@@ -148,9 +149,23 @@ fun MainScreen(
     }
     shareKindTarget?.let { (guid, kind) ->
         ShareModeDialog(
-            onPlain = { shareKindTarget = null; onAction(shareAction(kind, guid, false)) },
-            onLocked = { shareKindTarget = null; onAction(shareAction(kind, guid, true)) },
+            // NISA_NOTE_V1: hanya "Bagikan file" yang menawarkan catatan; link dan QR tidak
+            onPlain = {
+                shareKindTarget = null
+                if (kind == ShareKind.File) nisaNoteTarget = guid to false else onAction(shareAction(kind, guid, false))
+            },
+            onLocked = {
+                shareKindTarget = null
+                if (kind == ShareKind.File) nisaNoteTarget = guid to true else onAction(shareAction(kind, guid, true))
+            },
             onDismiss = { shareKindTarget = null },
+        )
+    }
+    nisaNoteTarget?.let { (guid, locked) ->
+        NisaNoteEditorDialog(
+            onSave = { note -> nisaNoteTarget = null; onAction(MainAction.ShareFile(guid, locked, note)) },
+            onSkip = { nisaNoteTarget = null; onAction(MainAction.ShareFile(guid, locked)) },
+            onDismiss = { nisaNoteTarget = null },
         )
     }
     if (shareQRCodeBitmap != null) {
