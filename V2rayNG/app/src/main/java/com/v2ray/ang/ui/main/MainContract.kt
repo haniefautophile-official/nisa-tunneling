@@ -62,7 +62,7 @@ sealed interface MainAction {
     data class Search(val query: String) : MainAction
     data class ShareQRCode(val guid: String, val locked: Boolean = false) : MainAction
     data class ShareClipboard(val guid: String, val locked: Boolean = false) : MainAction
-    data class ShareFile(val guid: String, val locked: Boolean = false) : MainAction
+    data class ShareFile(val guid: String, val locked: Boolean = false, val note: String = "") : MainAction
     data class ShareFullContent(val guid: String) : MainAction
     data object DismissQRCodeDialog : MainAction
     data class OpenSubscriptionLink(val url: String) : MainAction
