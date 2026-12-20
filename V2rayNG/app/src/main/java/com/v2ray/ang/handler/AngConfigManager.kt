@@ -242,7 +242,9 @@ object AngConfigManager {
         val profiles = NisaShare.parsePayload(server)
         if (profiles.isEmpty()) return 0
         val now = System.currentTimeMillis()
+        val fileNote = NisaShare.noteOf(server) // NISA_NOTE_V1
         val parsed = profiles.reversed().map { p ->
+            if (fileNote != null) p.note = fileNote
             p.subscriptionId = subid
             p.addedTime = now
             p.locked = locked
@@ -250,8 +252,6 @@ object AngConfigManager {
             ParsedProfile(p)
         }
         commitProfiles(parsed, subid, append)
-        // NISA_NOTE_V1: catatan pada file .nisa ditampilkan MainActivity setelah impor berhasil
-        NisaShare.noteOf(server)?.let { NisaNote.pending.value = it }
         return parsed.size
     }
 
