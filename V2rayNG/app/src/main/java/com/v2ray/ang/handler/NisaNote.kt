@@ -1,16 +1,11 @@
 package com.v2ray.ang.handler
 
-import kotlinx.coroutines.flow.MutableStateFlow
-
 /**
  * Catatan HTML pada file .nisa (NISA_NOTE_V1). Dibuat saat "Bagikan file", tidak ikut pada link/QR.
- * Setelah impor berhasil, catatan ditaruh di [pending] dan ditampilkan sekali oleh MainActivity.
+ * Saat impor, catatan disimpan pada akun (ProfileItem.note) dan tampil di halaman depan selama akun itu dipilih.
  */
 object NisaNote {
     const val MAX_LEN = 4000
-
-    /** Catatan dari impor terakhir yang belum ditampilkan; null = tidak ada. */
-    val pending = MutableStateFlow<String?>(null)
 
     private val BLOCK = Regex(
         "<\\s*(script|style|iframe|object|embed)\\b[^>]*>.*?<\\s*/\\s*\\1\\s*>",
