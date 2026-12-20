@@ -11,7 +11,6 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,7 +29,6 @@ import com.v2ray.ang.extension.toastError
 import com.v2ray.ang.extension.toastSuccess
 import com.v2ray.ang.handler.AngConfigManager
 import com.v2ray.ang.handler.MmkvManager
-import com.v2ray.ang.handler.NisaNote
 import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.handler.SubscriptionInfoParser
@@ -180,11 +178,6 @@ class MainActivity : HelperBaseComponentActivity() {
                     update.downloadUrl?.let { Utils.openUri(this@MainActivity, it) }
                 }
             )
-        }
-        // NISA_NOTE_V1: catatan dari file .nisa yang baru diimpor, ditunggu sampai splash selesai
-        val nisaNote by NisaNote.pending.collectAsState()
-        nisaNote?.takeIf { splashDone }?.let { html ->
-            NisaNoteViewDialog(html) { NisaNote.pending.value = null }
         }
         // NISA_SPLASH_V1: animasi loading di atas layar utama
         if (!splashDone) {
