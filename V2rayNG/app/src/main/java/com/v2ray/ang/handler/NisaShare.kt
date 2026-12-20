@@ -19,22 +19,22 @@ object NisaShare {
     const val FILE_EXT = "nisa"
     const val LOCKED_DESCRIPTION = "\uD83D\uDD12 Terkunci"
 
-    data class Payload(var nisa: Int = 1, var profiles: List<Entry>? = null)
+    data class Payload(var nisa: Int = 1, var profiles: List<Entry>? = null, var note: String? = null) // NISA_NOTE_V1
     data class Entry(var profile: ProfileItem? = null)
     private data class Envelope(var nisa: Int? = null, var lock: Boolean? = null, var data: String? = null)
 
     /** JSON akun lengkap. Akun terkunci dilewati. */
-    fun payloadJson(guids: List<String>): String? {
+    fun payloadJson(guids: List<String>, note: String = ""): String? {
         val entries = guids.mapNotNull { MmkvManager.decodeServerConfig(it) }
             .filter { !it.locked }
             .map { Entry(it) }
         if (entries.isEmpty()) return null
-        return JsonUtil.toJson(Payload(1, entries))
+        return JsonUtil.toJson(Payload(1, entries, NisaNote.clean(note).ifEmpty { null }))
     }
 
     /** Isi file .nisa. locked=false: standar tanpa kunci. */
-    fun fileText(guids: List<String>, locked: Boolean): String? {
-        val json = payloadJson(guids) ?: return null
+    fun fileText(guids: List<String>, locked: Boolean, note: String = ""): String? {
+        val json = payloadJson(guids, note) ?: return null
         if (!locked) return json
         return JsonUtil.toJson(Envelope(1, true, NisaCrypt.lockToText(json)))
     }
@@ -73,6 +73,17 @@ object NisaShare {
     fun normalizeLegacy(text: String?): String? {
         if (text == null || !NisaCrypt.isLegacy(text)) return text
         return NisaCrypt.decryptLegacy(text).orEmpty()
+    }
+
+    /** Catatan HTML di file .nisa (null jika tidak ada). Teks harus JSON akun yang sudah dibuka. */
+    fun noteOf(text: String?): String? {
+        val t = text?.trim().orEmpty()
+        if (!t.startsWith("{") || !t.contains("\"nisa\"") || !t.contains("\"note\"")) return null
+        return try {
+            JsonUtil.fromJson(t, Payload::class.java)?.note?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun parsePayload(text: String?): List<ProfileItem> {
