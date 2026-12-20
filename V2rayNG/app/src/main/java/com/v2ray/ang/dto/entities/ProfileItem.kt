@@ -15,6 +15,8 @@ data class ProfileItem(
     var description: String? = null,
     /** Akun hasil impor file/link "Terkunci": isi disembunyikan, tidak bisa diedit atau dibagikan ulang. */
     var locked: Boolean = false,
+    /** NISA_NOTE_V1: catatan HTML dari file .nisa, ditampilkan di halaman depan saat akun ini dipilih. */
+    var note: String? = null,
     var server: String? = null,
     var serverPort: String? = null,
 
