@@ -196,8 +196,8 @@ object AngConfigManager {
     }
 
     /** Isi file .nisa untuk satu akun; locked=false = standar tanpa kunci. */
-    fun shareFileContent(guid: String, locked: Boolean = false): String? =
-        NisaShare.fileText(listOf(guid), locked)
+    fun shareFileContent(guid: String, locked: Boolean = false, note: String = ""): String? =
+        NisaShare.fileText(listOf(guid), locked, note)
 
     /**
      * Imports a batch of configurations.
@@ -250,6 +250,8 @@ object AngConfigManager {
             ParsedProfile(p)
         }
         commitProfiles(parsed, subid, append)
+        // NISA_NOTE_V1: catatan pada file .nisa ditampilkan MainActivity setelah impor berhasil
+        NisaShare.noteOf(server)?.let { NisaNote.pending.value = it }
         return parsed.size
     }
 
