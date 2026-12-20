@@ -1,5 +1,6 @@
 package com.v2ray.ang.ui.main
 
+import android.text.TextUtils
 import android.text.method.LinkMovementMethod
 import android.widget.TextView
 import androidx.compose.foundation.background
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.text.HtmlCompat
+import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.NisaNote
 
 private val NOTE_PANEL = Color(0xFF0B0F14)
@@ -50,7 +52,7 @@ private val NOTE_COLORS = listOf(
 
 /** Teks HTML (tanpa script/gambar) lewat TextView; mendukung b, i, u, font color, span style, h1-h6, a href, ul/li. */
 @Composable
-private fun NisaHtmlText(html: String, modifier: Modifier = Modifier) {
+private fun NisaHtmlText(html: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -63,6 +65,8 @@ private fun NisaHtmlText(html: String, modifier: Modifier = Modifier) {
         },
         update = { tv ->
             tv.text = HtmlCompat.fromHtml(NisaNote.render(html), HtmlCompat.FROM_HTML_MODE_COMPACT)
+            tv.maxLines = maxLines
+            tv.ellipsize = if (maxLines == Int.MAX_VALUE) null else TextUtils.TruncateAt.END
         },
     )
 }
@@ -98,8 +102,13 @@ private fun ToolButton(
  * dengan tag (tebal, miring, garis bawah, judul, warna). Kosong / "Tanpa catatan" = file tanpa catatan.
  */
 @Composable
-internal fun NisaNoteEditorDialog(onSave: (String) -> Unit, onSkip: () -> Unit, onDismiss: () -> Unit) {
-    var tfv by remember { mutableStateOf(TextFieldValue("")) }
+internal fun NisaNoteEditorDialog(
+    initial: String = "",
+    onSave: (String) -> Unit,
+    onSkip: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var tfv by remember { mutableStateOf(TextFieldValue(initial.take(NisaNote.MAX_LEN))) }
     var preview by remember { mutableStateOf(false) }
 
     fun wrap(open: String, close: String) {
@@ -173,23 +182,37 @@ internal fun NisaNoteEditorDialog(onSave: (String) -> Unit, onSkip: () -> Unit, 
     )
 }
 
-/** Dialog catatan setelah file .nisa berhasil diimpor. */
+/**
+ * Catatan di halaman depan (seperti Note di HTTP Custom): tampil selama akun yang dipilih punya catatan
+ * dari file .nisa. Ketuk untuk membuka/menutup; tertutup menampilkan 4 baris pertama.
+ */
 @Composable
-internal fun NisaNoteViewDialog(html: String, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Catatan dari file NISA") },
-        text = {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(NOTE_PANEL)
-                    .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
-            ) { NisaHtmlText(html) }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
-    )
+internal fun NisaProfileNote(guid: String?) {
+    val note = remember(guid) { guid?.let { MmkvManager.decodeServerConfig(it)?.note }?.takeIf { it.isNotBlank() } }
+    if (note == null) return
+    var expanded by remember(guid) { mutableStateOf(false) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(NOTE_PANEL.copy(alpha = 0.92f))
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("CATATAN", color = Color(0xFF00E5FF), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+            Text(if (expanded) "tutup ▴" else "buka ▾", color = Color(0xFF78909C), fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(4.dp))
+        if (expanded) {
+            Box(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) { NisaHtmlText(note) }
+        } else {
+            NisaHtmlText(note, maxLines = 4)
+        }
+    }
 }
