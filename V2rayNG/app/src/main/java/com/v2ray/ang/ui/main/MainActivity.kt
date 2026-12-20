@@ -8,10 +8,14 @@ import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.v2ray.ang.AngApplication
 import com.v2ray.ang.AppConfig
@@ -26,6 +30,7 @@ import com.v2ray.ang.extension.toastError
 import com.v2ray.ang.extension.toastSuccess
 import com.v2ray.ang.handler.AngConfigManager
 import com.v2ray.ang.handler.MmkvManager
+import com.v2ray.ang.handler.NisaNote
 import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.handler.SubscriptionInfoParser
@@ -100,6 +105,9 @@ class MainActivity : HelperBaseComponentActivity() {
             if (restartService) LauncherManager.restartService(this)
         }
 
+    /** NISA_SPLASH_V1: true setelah animasi loading selesai (atau sudah pernah tampil di proses ini). */
+    private var splashDone by mutableStateOf(NisaSplashState.shown)
+
     /** Hasil cek update otomatis; bukan null = dialog update ditampilkan. */
     private var availableUpdate by mutableStateOf<CheckUpdateResult?>(null)
 
@@ -139,6 +147,7 @@ class MainActivity : HelperBaseComponentActivity() {
     @Composable
     override fun ScreenContent() {
         BackHandler { moveTaskToBack(false) }
+        Box(Modifier.fillMaxSize()) { // NISA_SPLASH_V1
         MainScreen(
             mainViewModel = mainViewModel,
             onAction = { action ->
@@ -154,7 +163,7 @@ class MainActivity : HelperBaseComponentActivity() {
                     is MainAction.SelectServer -> setSelectServer(action.guid)
                     is MainAction.EditServer -> editServer(action.guid, action.profile)
                     is MainAction.ShareClipboard -> shareToClipboard(action.guid, action.locked)
-                    is MainAction.ShareFile -> shareToFile(action.guid, action.locked)
+                    is MainAction.ShareFile -> shareToFile(action.guid, action.locked, action.note)
                     is MainAction.ShareFullContent -> shareFullContentAsync(action.guid)
                     is MainAction.OpenSubscriptionLink -> openSubscriptionLink(action.url)
                     else -> mainViewModel.onAction(action)
@@ -162,7 +171,7 @@ class MainActivity : HelperBaseComponentActivity() {
             },
             onNavigate = { route -> navigateTo(route) },
         )
-        availableUpdate?.let { update ->
+        availableUpdate?.takeIf { splashDone }?.let { update ->
             UpdateAvailableDialog(
                 result = update,
                 onDismiss = { availableUpdate = null },
@@ -171,6 +180,19 @@ class MainActivity : HelperBaseComponentActivity() {
                     update.downloadUrl?.let { Utils.openUri(this, it) }
                 }
             )
+        }
+        // NISA_NOTE_V1: catatan dari file .nisa yang baru diimpor, ditunggu sampai splash selesai
+        val nisaNote by NisaNote.pending.collectAsState()
+        nisaNote?.takeIf { splashDone }?.let { html ->
+            NisaNoteViewDialog(html) { NisaNote.pending.value = null }
+        }
+        // NISA_SPLASH_V1: animasi loading di atas layar utama
+        if (!splashDone) {
+            NisaSplash {
+                NisaSplashState.shown = true
+                splashDone = true
+            }
+        }
         }
     }
 
@@ -184,14 +206,14 @@ class MainActivity : HelperBaseComponentActivity() {
         }
     }
 
-    private fun shareToFile(guid: String, locked: Boolean) {
+    private fun shareToFile(guid: String, locked: Boolean, note: String = "") {
         val name = (MmkvManager.decodeServerConfig(guid)?.remarks ?: "akun")
             .replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifEmpty { "akun" }
         launchCreateBinaryDocument("$name.nisa") { uri ->
             if (uri == null) return@launchCreateBinaryDocument
             lifecycleScope.launch(Dispatchers.IO) {
                 val ok = try {
-                    val text = AngConfigManager.shareFileContent(guid, locked)
+                    val text = AngConfigManager.shareFileContent(guid, locked, note)
                     if (text == null) false else {
                         contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(text) } != null
                     }
