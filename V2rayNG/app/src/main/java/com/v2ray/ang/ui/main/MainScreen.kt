@@ -163,6 +163,7 @@ fun MainScreen(
     }
     nisaNoteTarget?.let { (guid, locked) ->
         NisaNoteEditorDialog(
+            initial = remember(guid) { com.v2ray.ang.handler.MmkvManager.decodeServerConfig(guid)?.note.orEmpty() },
             onSave = { note -> nisaNoteTarget = null; onAction(MainAction.ShareFile(guid, locked, note)) },
             onSkip = { nisaNoteTarget = null; onAction(MainAction.ShareFile(guid, locked)) },
             onDismiss = { nisaNoteTarget = null },
@@ -250,6 +251,9 @@ fun MainScreen(
                             }
                         )
                     }
+
+                    // NISA_NOTE_V1: catatan akun terpilih (dari file .nisa) di halaman depan
+                    NisaProfileNote(selectedGuid)
 
                     HorizontalPager(
                         state = pagerState,
