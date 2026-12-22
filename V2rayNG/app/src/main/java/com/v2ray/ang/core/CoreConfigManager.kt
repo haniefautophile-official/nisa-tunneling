@@ -602,7 +602,13 @@ object CoreConfigManager {
      */
     private fun isSshFakeDns(configContext: CoreConfigContext): Boolean =
         MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true &&
-            configContext.resolvedOutbounds.firstOrNull()?.entry?.profile?.configType == EConfigType.SSH
+            isTcpOnly(configContext)
+
+    /** NISA_SOCKS_SLOWDNS_V1: SSH dan SOCKS5 lewat SlowDNS hanya bisa membawa TCP. */
+    private fun isTcpOnly(configContext: CoreConfigContext): Boolean {
+        val p = configContext.resolvedOutbounds.firstOrNull()?.entry?.profile ?: return false
+        return p.configType == EConfigType.SSH || (p.configType == EConfigType.SOCKS && p.slowDnsEnabled)
+    }
 
     /**
      * Collect domain rules that target one outbound tag.
@@ -648,8 +654,7 @@ object CoreConfigManager {
     private fun configureLocalDns(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
         // NISA_SSH_DNS_V1: helper SSH hanya mendukung TCP (SOCKS5 CONNECT). DNS UDP dari HP harus
         // dijawab modul DNS core (DoH lewat TCP), jadi paksa jalur dns-out untuk profil SSH.
-        val isSshProfile = configContext.resolvedOutbounds.firstOrNull()
-            ?.entry?.profile?.configType == EConfigType.SSH
+        val isSshProfile = isTcpOnly(configContext)
         val localDnsOn = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
         if (!localDnsOn && !isSshProfile) {
             return
