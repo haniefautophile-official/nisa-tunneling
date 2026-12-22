@@ -6,6 +6,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.stringResource
 import com.v2ray.ang.R
 import com.v2ray.ang.enums.EConfigType
+import com.v2ray.ang.extension.toast
 import com.v2ray.ang.ui.compose.FormTextField
 
 class ServerSocksActivity : BaseServerActivity() {
@@ -22,14 +23,22 @@ class ServerSocksActivity : BaseServerActivity() {
         }.apply {
             configType = serverConfigType
         }
+        val slowDns = rememberSlowDnsFormState(initialConfig) // NISA_SOCKS_SLOWDNS_V1
 
         ServerEditorScaffold(
             title = serverConfigType.toString(),
-            onSaveClick = { saveServer(uiState) }
+            onSaveClick = {
+                if (!slowDns.isValid()) {
+                    toast("NS Domain dan Public Key SlowDNS wajib diisi")
+                } else {
+                    slowDns.applyTo(initialConfig)
+                    saveServer(uiState)
+                }
+            }
         ) {
             CommonBasicFields(uiState)
             SocksProtocolFields(uiState)
-
+            SlowDnsFields(slowDns)
         }
     }
 
