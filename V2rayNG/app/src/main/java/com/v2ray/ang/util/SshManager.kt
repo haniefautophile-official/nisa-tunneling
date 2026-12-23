@@ -163,6 +163,7 @@ object SshManager {
                                 try { File(ctx.filesDir, "ssh_banner.txt").appendText(stripHtml(rawLine.removePrefix("banner: ")).let { if (it.isEmpty()) "" else it + "\n" }) } catch (_: Exception) { }
                             }
                             if (line.contains("SOCKS5 siap")) {
+                                NisaMetrics.onSocksReady()
                                 connectedAt = System.currentTimeMillis()
                                 TunnelLog.add("SSH login berhasil, menguji internet...")
                                 AutoPing.verify()
