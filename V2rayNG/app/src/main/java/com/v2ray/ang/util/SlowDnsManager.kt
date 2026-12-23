@@ -157,6 +157,7 @@ object SlowDnsManager {
                 return
             }
             params = p
+            NisaMetrics.onStart()
             currentQname = learnedQname[key(p)] ?: 0
             autoMode = isAutoType(p.recordType)
             if (autoMode) startAutoLocked(p) else launchLocked(p)
@@ -178,6 +179,7 @@ object SlowDnsManager {
     }
 
     fun stop() {
+        NisaMetrics.onStop()
         synchronized(lock) { stopLocked() }
     }
 
@@ -496,6 +498,7 @@ object SlowDnsManager {
         var timeouts = 0
         try {
             pr.inputStream.bufferedReader().forEachLine { line ->
+                NisaMetrics.onClientLine(line)
                 tidyDnsttLine(line)?.let { TunnelLog.essential("dnstt: $it") }
                 if (tooSmall.containsMatchIn(line)) {
                     onTooSmall(myGen, p)
@@ -511,6 +514,8 @@ object SlowDnsManager {
             }
         } catch (_: Exception) {
         }
+        // gen tidak berubah = proses mati sendiri, bukan dihentikan aplikasi.
+        if (myGen == gen) NisaMetrics.onDrop("proses mati")
     }
 
     /** Klien menolak qname sekarang (MTU terlalu kecil): ingat batasnya dan kembali ke bawaan. */
@@ -730,6 +735,7 @@ object SlowDnsManager {
 
     private fun relaunchLocked(p: Params, qname: Int) {
         lastRestartAt = System.currentTimeMillis() // NISA_RESTART_COORD
+        NisaMetrics.onRestart()
         gen++
         try {
             process?.destroy()
