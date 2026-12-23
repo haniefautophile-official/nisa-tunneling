@@ -39,6 +39,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Bisa dipasang berdampingan dengan versi rilis (beda tanda tangan).
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
