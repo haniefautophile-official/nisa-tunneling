@@ -126,6 +126,12 @@ class MainViewModel(
         }
     }
 
+    /** Bertambah tiap service mengonfirmasi sudah berhenti (dipakai cadangan paksa berhenti). */
+    var stopAckCount = 0
+        private set
+
+    fun markServiceStopped() = updateRunningState(false)
+
     private fun handleServiceEvent(event: MainServiceEvent) {
         when (event) {
             MainServiceEvent.StateRunning -> updateRunningState(true, clearTestingText = false)
@@ -144,7 +150,16 @@ class MainViewModel(
                 updateRunningState(false)
             }
 
-            MainServiceEvent.StateStopSuccess -> updateRunningState(false)
+            MainServiceEvent.StateStopSuccess -> {
+                stopAckCount++
+                updateRunningState(false)
+            }
+
+            MainServiceEvent.StateConnecting -> {
+                updateRunningState(false)
+                _uiState.update { it.copy(isConnecting = true, status = MainStatus.Connecting) }
+            }
+
             is MainServiceEvent.MeasureDelayResult -> {
                 if (!uiState.value.isRunning) return
                 _uiState.update { it.copy(isTesting = false, status = MainStatus.ConnectionTest(event.result)) }
@@ -223,6 +238,7 @@ class MainViewModel(
         MainStatus.Disconnected -> dataSource.getString(R.string.connection_not_connected)
         MainStatus.Connected -> dataSource.getString(R.string.connection_connected)
         MainStatus.Testing -> dataSource.getString(R.string.connection_test_testing)
+        MainStatus.Connecting -> "Menghubungkan... tekan tombol untuk batal"
         is MainStatus.TestProgress -> dataSource.getString(
             R.string.connection_running_task_left,
             status.progress
@@ -945,6 +961,7 @@ class MainViewModel(
         _uiState.update { state ->
             state.copy(
                 isRunning = running,
+                isConnecting = false,
                 isTesting = testRequests.isTesting,
                 status = if (!clearTestingText && state.isRunning == running) state.status
                 else if (running) MainStatus.Connected else MainStatus.Disconnected
