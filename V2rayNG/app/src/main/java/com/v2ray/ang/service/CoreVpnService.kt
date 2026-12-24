@@ -1,16 +1,5 @@
 package com.v2ray.ang.service
 
-import android.app.Activity
-import android.content.BroadcastReceiver
-import android.content.IntentFilter
-import android.os.Handler
-import android.os.Looper
-import androidx.core.content.ContextCompat
-import com.v2ray.ang.helper.MessageHelper
-import com.v2ray.ang.util.TunnelLog
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Context
@@ -43,25 +32,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @SuppressLint("VpnServicePolicy")
 class CoreVpnService : VpnService(), ServiceControl {
-    // NISA_START_LATAR: persiapan SlowDNS berjalan di thread latar supaya perintah stop selalu bisa diterima
-    private val mainHandler = Handler(Looper.getMainLooper())
-    @Volatile private var connecting = false
-
-    /** Menerima perintah selama "Menghubungkan", sebelum penerima milik CoreServiceManager terpasang. */
-    private val connectingReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (!connecting) return
-            when (intent?.getIntExtra("key", 0)) {
-                AppConfig.MSG_REGISTER_CLIENT ->
-                    MessageHelper.sendMsg2UI(this@CoreVpnService, AppConfig.MSG_STATE_CONNECTING, "")
-                AppConfig.MSG_STATE_STOP -> stopAllService()
-                AppConfig.MSG_STATE_RESTART -> { // profil diganti saat masih menghubungkan
-                    if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
-                    beginConnect()
-                }
-            }
-        }
-    }
     private lateinit var mInterface: ParcelFileDescriptor
     private var isRunning = false
     private var tun2SocksService: Tun2SocksControl? = null
@@ -73,9 +43,6 @@ class CoreVpnService : VpnService(), ServiceControl {
         val policy = StrictMode.ThreadPolicy.Builder().permitAll().build()
         StrictMode.setThreadPolicy(policy)
         CoreServiceManager.serviceControl = SoftReference(this)
-        ContextCompat.registerReceiver(
-            this, connectingReceiver, IntentFilter(AppConfig.BROADCAST_ACTION_SERVICE), Utils.receiverFlags()
-        )
     }
 
     override fun onRevoke() {
@@ -86,8 +53,6 @@ class CoreVpnService : VpnService(), ServiceControl {
     override fun onDestroy() {
         super.onDestroy()
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service destroyed")
-        cancelConnect()
-        try { unregisterReceiver(connectingReceiver) } catch (_: Exception) { }
         try {
             SshManager.stop()
         } catch (e: Exception) {
@@ -125,7 +90,6 @@ class CoreVpnService : VpnService(), ServiceControl {
         if (isSystemVpnStart) unlockStart()
         if (!tryLockStart()) {
             LogUtil.w(AppConfig.TAG, "StartCore-VPN: Start already in progress")
-            if (connecting) MessageHelper.sendMsg2UI(this, AppConfig.MSG_STATE_CONNECTING, "")
             return START_NOT_STICKY
         }
         LogUtil.i(AppConfig.TAG, "StartCore-VPN: Service command received, systemVpnStart=$isSystemVpnStart")
@@ -134,37 +98,11 @@ class CoreVpnService : VpnService(), ServiceControl {
             stopSelf()
             return START_NOT_STICKY
         }
-        beginConnect()
+        startSlowDnsIfNeeded()
+        startForwardIfNeeded()
+        startSshIfNeeded()
+        startService()
         return START_STICKY
-    }
-
-    private fun beginConnect() {
-        val gen = startGen.incrementAndGet()
-        connecting = true
-        TunnelLog.init(this)
-        MessageHelper.sendMsg2UI(this, AppConfig.MSG_STATE_CONNECTING, "")
-        startExecutor.execute {
-            if (gen != startGen.get()) return@execute
-            CoreServiceManager.awaitStopped(5_000L)
-            startSlowDnsIfNeeded()
-            if (gen != startGen.get()) {
-                // Dibatalkan saat persiapan: matikan dnstt yang terlanjur jalan
-                SlowDnsManager.stop()
-                return@execute
-            }
-            mainHandler.post {
-                if (gen != startGen.get()) return@post
-                connecting = false
-                startForwardIfNeeded()
-                startSshIfNeeded()
-                startService()
-            }
-        }
-    }
-
-    private fun cancelConnect() {
-        startGen.incrementAndGet()
-        connecting = false
     }
 
     override fun getService(): Service = this
@@ -294,7 +232,6 @@ class CoreVpnService : VpnService(), ServiceControl {
     }
 
     private fun stopAllService(isForced: Boolean = true) {
-        cancelConnect()
         unlockStart()
         isRunning = false
         tun2SocksService?.stopTun2Socks()
@@ -327,12 +264,6 @@ class CoreVpnService : VpnService(), ServiceControl {
     fun unlockStart() {
         isStartingLock.set(false)
         LogUtil.w(AppConfig.TAG, "StartCore-VPN: unlockStart")
-    }
-
-    private companion object {
-        // Satu thread bersama: start yang berurutan tidak saling menimpa
-        val startExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-        val startGen = AtomicInteger()
     }
 
     private fun startSshIfNeeded() {
