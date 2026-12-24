@@ -83,9 +83,6 @@ object SlowDnsManager {
     // NISA_STOP_CEPAT: > 0 selama ada stop() yang menunggu lock; uji resolver yang sedang jalan langsung dibatalkan
     private val pendingStops = java.util.concurrent.atomic.AtomicInteger()
     private fun cancelled() = pendingStops.get() > 0
-
-    /** Batas tunggu tambahan untuk resolver lain setelah resolver sehat pertama ditemukan. */
-    private const val PROBE_GRACE_MS = 2_500L
     @Volatile private var process: Process? = null
     private var params: Params? = null
     private var currentQname = 0
@@ -328,18 +325,13 @@ object SlowDnsManager {
             thread(isDaemon = true, name = "nisa-slowdns-probe") { results += probeOne(a, p.domain, qtype) }
         }
         val deadline = System.currentTimeMillis() + PROBE_COUNT * (PROBE_TIMEOUT_MS + PROBE_GAP_MS) + 500
-        // NISA_PROBE_CEPAT: tidak menunggu resolver mati sampai habis; batal seketika kalau pengguna menekan stop
-        var firstGoodAt = 0L
+        // Tunggu semua resolver seperti semula (atau cukup resolver sehat untuk daftar cadangan);
+        // satu-satunya tambahan: batal seketika kalau pengguna menekan stop.
         while (System.currentTimeMillis() < deadline) {
             if (cancelled()) return typed
             val snap = synchronized(results) { results.toList() }
-            val goodCount = snap.count { it.replies >= PROBE_MIN_OK }
             if (snap.size >= candidates.size) break
-            if (earlyGood > 0 && goodCount >= earlyGood) break
-            if (goodCount > 0) {
-                if (firstGoodAt == 0L) firstGoodAt = System.currentTimeMillis()
-                else if (System.currentTimeMillis() - firstGoodAt >= PROBE_GRACE_MS) break
-            }
+            if (earlyGood > 0 && snap.count { it.replies >= PROBE_MIN_OK } >= earlyGood) break
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
         val done = synchronized(results) { results.toList() }
@@ -355,7 +347,7 @@ object SlowDnsManager {
             if (r == null || r.replies < PROBE_MIN_OK) "${a.removeSuffix(":53")} gagal" else "${a.removeSuffix(":53")} ${r.medianMs}ms"
         }
         TunnelLog.add("SlowDNS: uji resolver: $summary, dipakai ${chosen.size}")
-        if (good.isNotEmpty() && chosen.isNotEmpty()) synchronized(probeCache) { probeCache[cacheKey] = chosen }
+        if (done.size == candidates.size && chosen.isNotEmpty()) synchronized(probeCache) { probeCache[cacheKey] = chosen }
         return chosen
     }
 
