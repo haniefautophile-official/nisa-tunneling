@@ -79,10 +79,6 @@ object SlowDnsManager {
     }
 
     private val lock = Any()
-
-    // NISA_STOP_CEPAT: > 0 selama ada stop() yang menunggu lock; uji resolver yang sedang jalan langsung dibatalkan
-    private val pendingStops = java.util.concurrent.atomic.AtomicInteger()
-    private fun cancelled() = pendingStops.get() > 0
     @Volatile private var process: Process? = null
     private var params: Params? = null
     private var currentQname = 0
@@ -184,12 +180,7 @@ object SlowDnsManager {
 
     fun stop() {
         NisaMetrics.onStop()
-        pendingStops.incrementAndGet()
-        try {
-            synchronized(lock) { stopLocked() }
-        } finally {
-            pendingStops.decrementAndGet()
-        }
+        synchronized(lock) { stopLocked() }
     }
 
     private fun stopLocked() {
@@ -325,14 +316,18 @@ object SlowDnsManager {
             thread(isDaemon = true, name = "nisa-slowdns-probe") { results += probeOne(a, p.domain, qtype) }
         }
         val deadline = System.currentTimeMillis() + PROBE_COUNT * (PROBE_TIMEOUT_MS + PROBE_GAP_MS) + 500
-        // Tunggu semua resolver seperti semula (atau cukup resolver sehat untuk daftar cadangan);
-        // satu-satunya tambahan: batal seketika kalau pengguna menekan stop.
-        while (System.currentTimeMillis() < deadline) {
-            if (cancelled()) return typed
-            val snap = synchronized(results) { results.toList() }
-            if (snap.size >= candidates.size) break
-            if (earlyGood > 0 && snap.count { it.replies >= PROBE_MIN_OK } >= earlyGood) break
-            try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+        if (earlyGood > 0) {
+            // NISA_RESOLVER_V2: daftar panjang berisi banyak resolver mati; berhenti menunggu begitu cukup resolver sehat
+            while (System.currentTimeMillis() < deadline) {
+                val snap = synchronized(results) { results.toList() }
+                if (snap.size >= candidates.size || snap.count { it.replies >= PROBE_MIN_OK } >= earlyGood) break
+                try { Thread.sleep(100) } catch (_: InterruptedException) { break }
+            }
+        } else {
+            for (w in workers) {
+                val left = deadline - System.currentTimeMillis()
+                if (left > 0) try { w.join(left) } catch (_: InterruptedException) { }
+            }
         }
         val done = synchronized(results) { results.toList() }
         val good = done.filter { it.replies >= PROBE_MIN_OK }.sortedBy { it.medianMs }
@@ -434,7 +429,6 @@ object SlowDnsManager {
                 }
             }
         }
-        if (cancelled()) return // stop ditekan saat persiapan: jangan jalankan dnstt
         cmd += listOf("-domain", p.domain, "-pubkey-file", pubFile.absolutePath)
         cmd += listOf("-listen", "127.0.0.1:$SLOW_DNS_LOCAL_PORT")
         cmd += listOf("-reconnect-min", RECONNECT_MIN, "-reconnect-max", RECONNECT_MAX)
@@ -638,7 +632,7 @@ object SlowDnsManager {
         // semua kandidat dipakai (lebih baik pelan daripada dnstt tanpa resolver).
         val candidates = (op + AUTO_FALLBACK_DNS).distinct().take(POOL_MAX)
         var chosen = pickHealthyResolvers(p, candidates, candidates, fresh = true, emptyIfNone = true) // NISA_RESOLVER_V2
-        if (chosen.isEmpty() && !cancelled()) {
+        if (chosen.isEmpty()) {
             TunnelLog.add("SlowDNS Otomatis: resolver utama tidak membalas, mencoba daftar cadangan")
             val extra = EXTRA_RESOLVERS.filter { it !in candidates }
             chosen = pickHealthyResolvers(p, extra, candidates, fresh = true, earlyGood = 2)
