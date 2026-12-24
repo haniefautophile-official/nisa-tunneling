@@ -1,5 +1,6 @@
 package com.v2ray.ang.ui.main
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
@@ -33,6 +34,8 @@ import com.v2ray.ang.handler.SettingsChangeManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.handler.SubscriptionInfoParser
 import com.v2ray.ang.handler.UpdateCheckerManager
+import com.v2ray.ang.service.CoreProxyOnlyService
+import com.v2ray.ang.service.CoreVpnService
 import com.v2ray.ang.ui.AboutActivity
 import com.v2ray.ang.ui.backup.BackupActivity
 import com.v2ray.ang.ui.base.HelperBaseComponentActivity
@@ -60,6 +63,7 @@ import com.v2ray.ang.ui.userasset.UserAssetActivity
 import com.v2ray.ang.util.LogUtil
 import com.v2ray.ang.util.Utils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -260,11 +264,39 @@ class MainActivity : HelperBaseComponentActivity() {
     }
 
     private fun handleFabAction() {
-        if (mainViewModel.uiState.value.isRunning) {
-            LauncherManager.stopService(this)
+        val state = mainViewModel.uiState.value
+        forceStopJob?.cancel()
+        if (state.isRunning || state.isConnecting) {
+            stopWithFallback()
         } else {
             requestServiceStart()
         }
+    }
+
+    private var forceStopJob: Job? = null
+
+    /** NISA_PAKSA_STOP: kalau service tidak membalas dalam 4 detik, hentikan proses :daemon dari sini. */
+    private fun stopWithFallback() {
+        val acks = mainViewModel.stopAckCount
+        LauncherManager.stopService(this)
+        forceStopJob = lifecycleScope.launch {
+            delay(4_000)
+            if (mainViewModel.stopAckCount != acks) return@launch
+            forceStopService()
+            mainViewModel.markServiceStopped()
+        }
+    }
+
+    private fun forceStopService() {
+        // Mode root tidak dibunuh paksa: aturan iptables harus dibersihkan oleh service sendiri
+        if (SettingsManager.isRootMode()) return
+        listOf(CoreVpnService::class.java, CoreProxyOnlyService::class.java).forEach {
+            runCatching { stopService(Intent(this, it)) }
+        }
+        getSystemService(ActivityManager::class.java)
+            ?.runningAppProcesses
+            ?.firstOrNull { it.processName == "$packageName:daemon" }
+            ?.let { android.os.Process.killProcess(it.pid) }
     }
 
     private fun requestServiceStart() {
