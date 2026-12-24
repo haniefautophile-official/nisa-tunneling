@@ -301,7 +301,7 @@ fun MainScreen(
             }
             MainBottomBar(
                 displayText = displayText,
-                isRunning = isRunning,
+                isRunning = isRunning || uiState.isConnecting,
                 isDarkTheme = isDarkTheme,
                 onAction = onAction,
                 modifier = Modifier
