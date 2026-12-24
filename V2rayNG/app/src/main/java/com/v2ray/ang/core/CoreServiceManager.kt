@@ -60,6 +60,17 @@ object CoreServiceManager {
     @Volatile
     private var isReloading = false
 
+    @Volatile
+    private var stopPending = false
+
+    /** Tunggu core lama selesai berhenti (supaya stop lalu langsung play tidak gagal). Jangan dipanggil di main thread. */
+    fun awaitStopped(maxMs: Long) {
+        val end = System.currentTimeMillis() + maxMs
+        while (stopPending && System.currentTimeMillis() < end) {
+            try { Thread.sleep(50) } catch (_: InterruptedException) { return }
+        }
+    }
+
     /** Tun descriptor the core was started with, null in the proxy only and root run modes. */
     private var currentVpnInterface: ParcelFileDescriptor? = null
 
@@ -214,11 +225,14 @@ object CoreServiceManager {
         currentVpnInterface = null
 
         if (isRunning()) {
+            stopPending = true
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     coreController.stopLoop()
                 } catch (e: Exception) {
                     LogUtil.e(AppConfig.TAG, "StartCore-Manager: Failed to stop V2Ray loop", e)
+                } finally {
+                    stopPending = false
                 }
             }
         }
