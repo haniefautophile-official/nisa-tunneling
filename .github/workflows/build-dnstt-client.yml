@@ -446,6 +446,8 @@ jobs:
           	minUDPResolverCooldown      = time.Second
           	maxUDPResolverCooldown      = 5 * time.Minute
           	maxUDPResolvers             = 8
+          	// Resolver yang masih sesekali membalas (dibatasi operator) tetap dipakai.
+          	udpResolverSilence = 5 * time.Second
           )
 
           type resolverState int
@@ -461,6 +463,7 @@ jobs:
           	state resolverState
           	fails int
           	until time.Time
+          	lastOK time.Time
           }
 
           type resolverPool struct {
@@ -516,15 +519,15 @@ jobs:
           	p.mu.Lock()
           	defer p.mu.Unlock()
           	p.res = nil
+          	if p.now == nil {
+          		p.now = time.Now
+          	}
           	for _, a := range addrs {
-          		p.res = append(p.res, &poolResolver{addr: a})
+          		p.res = append(p.res, &poolResolver{addr: a, lastOK: p.now()})
           	}
           	p.next = 0
           	p.threshold = clampFailThreshold(threshold)
           	p.cooldown = clampCooldown(cooldown)
-          	if p.now == nil {
-          		p.now = time.Now
-          	}
           }
 
           // pick mengembalikan resolver untuk satu query; def dipakai kalau daftar kosong atau cuma satu.
@@ -575,14 +578,14 @@ jobs:
           		if r.state != resolverClosed {
           			log.Warnf("udp resolver %v RECOVERED", r.addr)
           		}
-          		r.state, r.fails = resolverClosed, 0
+          		r.state, r.fails, r.lastOK = resolverClosed, 0, p.now()
           		p.lastAllDown = time.Time{}
           		return
           	}
           	switch {
           	case r.state == resolverClosed:
           		r.fails++
-          		if r.fails >= p.threshold {
+          		if r.fails >= p.threshold && p.now().Sub(r.lastOK) >= udpResolverSilence {
           			r.state, r.until = resolverOpen, p.now().Add(p.cooldown)
           			log.Warnf("udp resolver %v OPENED after %d consecutive failures; skipped for %s", r.addr, r.fails, p.cooldown)
           		}
@@ -646,6 +649,7 @@ jobs:
           		addrs = append(addrs, &net.UDPAddr{IP: net.IPv4(192, 0, 2, byte(i+1)), Port: 53})
           	}
           	p.set(addrs, 3, 10*time.Second)
+          	clock = clock.Add(udpResolverSilence)
           	return p, &clock
           }
 
@@ -669,6 +673,20 @@ jobs:
           		if p.pick(nil).r != p.res[1] {
           			t.Fatal("open resolver picked while a healthy one exists")
           		}
+          	}
+          }
+
+          func TestPoolBusyResolverStaysClosed(t *testing.T) {
+          	p, clock := testPool(2)
+          	p.report(resolverPick{addr: p.res[0].addr, r: p.res[0]}, true)
+          	fail(p, 0, 50)
+          	if p.res[0].state != resolverClosed {
+          		t.Fatal("opened although it answered recently")
+          	}
+          	*clock = clock.Add(udpResolverSilence)
+          	fail(p, 0, 1)
+          	if p.res[0].state != resolverOpen {
+          		t.Fatal("silent resolver not opened")
           	}
           }
 
