@@ -37,14 +37,15 @@ object CoreOutboundBuilder {
         }
 
         outbound ?: return null
-        val ret = updateOutboundWithGlobalSettings(outbound)
+        val ret = updateOutboundWithGlobalSettings(outbound, profileItem.slowDnsEnabled)
         if (!ret) return null
         return outbound
     }
 
-    private fun updateOutboundWithGlobalSettings(outbound: OutboundBean): Boolean {
+    private fun updateOutboundWithGlobalSettings(outbound: OutboundBean, slowDns: Boolean): Boolean {
         try {
-            var muxEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false)
+            // NISA_SLOWDNS_DEFAULT_V1: lewat SlowDNS, Mux selalu aktif (VMess/VLESS) tanpa perlu diatur pengguna
+            var muxEnabled = slowDns || MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false)
             val protocol = outbound.protocol
             if (protocol.equals(EConfigType.SHADOWSOCKS.name, true)
                 || protocol.equals(EConfigType.SOCKS.name, true)
