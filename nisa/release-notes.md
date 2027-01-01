@@ -1,4 +1,3 @@
-# 2.4.61
+# 2.4.62
 
-- Mesin SlowDNS dibangun ulang khusus untuk Android.
-- Tab Log sekarang mencatat statistik koneksi SlowDNS (baris METRIK) untuk membantu pengecekan gangguan.
+- Mode SlowDNS kini langsung memakai setelan DNS dan Mux bawaan, tidak perlu diatur manual.
