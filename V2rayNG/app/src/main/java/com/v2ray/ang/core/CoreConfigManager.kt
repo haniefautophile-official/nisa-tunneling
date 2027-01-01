@@ -547,7 +547,8 @@ object CoreConfigManager {
             inbound1.settings?.auth = "noauth"
             inbound1.settings?.accounts = null
         }
-        val fakedns = MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
+        val fakedns = MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true ||
+            isSlowDns(configContext) // NISA_SLOWDNS_DEFAULT_V1
         val sniffAllTlsAndHttp =
             MmkvManager.decodeSettingsBool(AppConfig.PREF_SNIFFING_ENABLED, true) != false
         inbound1.sniffing?.enabled = fakedns || sniffAllTlsAndHttp
@@ -588,8 +589,9 @@ object CoreConfigManager {
      */
     private fun configureFakeDns(configContext: CoreConfigContext, v2rayConfig: V2rayConfig) {
         // NISA_SSH_FAKEDNS_V1: profil SSH ikut FakeDNS walau "Local DNS" mati (pengaturan Fake DNS yang sama).
-        if ((MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true || isSshFakeDns(configContext))
-            && MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true
+        if (isSshFakeDns(configContext) ||
+            (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true &&
+                MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true)
         ) {
             v2rayConfig.fakedns = listOf(V2rayConfig.FakednsBean())
         }
@@ -601,8 +603,13 @@ object CoreConfigManager {
      * mengembalikan nama domain asli (sniffing fakedns) dan helper SSH meresolusinya di sisi server.
      */
     private fun isSshFakeDns(configContext: CoreConfigContext): Boolean =
-        MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true &&
-            isTcpOnly(configContext)
+        isSlowDns(configContext) ||
+            (MmkvManager.decodeSettingsBool(AppConfig.PREF_FAKE_DNS_ENABLED) == true &&
+                isTcpOnly(configContext))
+
+    /** NISA_SLOWDNS_DEFAULT_V1: semua profil SlowDNS otomatis memakai Local DNS + Fake DNS. */
+    private fun isSlowDns(configContext: CoreConfigContext): Boolean =
+        configContext.resolvedOutbounds.firstOrNull()?.entry?.profile?.slowDnsEnabled == true
 
     /** NISA_SOCKS_SLOWDNS_V1: SSH dan SOCKS5 lewat SlowDNS hanya bisa membawa TCP. */
     private fun isTcpOnly(configContext: CoreConfigContext): Boolean {
@@ -656,7 +663,7 @@ object CoreConfigManager {
         // dijawab modul DNS core (DoH lewat TCP), jadi paksa jalur dns-out untuk profil SSH.
         val isSshProfile = isTcpOnly(configContext)
         val localDnsOn = MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true
-        if (!localDnsOn && !isSshProfile) {
+        if (!localDnsOn && !isSshProfile && !isSlowDns(configContext)) {
             return
         }
 
